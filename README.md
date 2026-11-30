@@ -180,8 +180,16 @@ from `x11vnc -storepasswd`, and **Connect** set to that machine's SSH session.
 
 ## Installing
 
-IguanaXterm runs as a container, with **Docker or Podman on Windows, macOS or
-Linux**. **[INSTALL.md](INSTALL.md)** has the full instructions — engines,
+There are two ways to install it:
+
+- **Server**, for several people with their own accounts: a container, with
+  **Docker or Podman on Windows, macOS or Linux** (below).
+- **Local**, for you on one computer: a desktop app on Linux
+  (`desktop/install.sh`, [INSTALL.md section 13](INSTALL.md#13-local-install-on-linux-desktop-app))
+  or the Windows installer
+  ([section 12](INSTALL.md#12-windows-without-docker-native-installer)).
+
+For the server, **[INSTALL.md](INSTALL.md)** has the full instructions — engines,
 reaching servers on the same computer, folder downloads, HTTPS for other
 machines (including the proxy settings terminals need), backups,
 troubleshooting. In short:

@@ -1,18 +1,16 @@
 // IguanaXterm as a desktop app.
 //
-// Two modes, picked at start:
+// Two modes, and never a guess between them:
 //
-//   window   An IguanaXterm server is already answering (by default the
-//            container on http://127.0.0.1:8765): open it in our own window.
-//            Its sessions, users and RDP (guacd) are the ones used everywhere
-//            else, and quitting the window leaves the server running.
-//   local    Nothing answers: start service.py from this checkout on a free
-//            loopback port, the way LizardKing does, with the native
-//            launcher's data folder. Quitting the window stops that server.
+//   local    The default, for one person on this computer: start service.py
+//            (next to this folder) on a free loopback port, with guacd for
+//            RDP. Quitting the window stops both.
+//   window   Only when a server is named: open that IguanaXterm, with its
+//            accounts, sessions and RDP. Quitting leaves it running, and if
+//            it does not answer we say so rather than start an empty local one.
 //
-// Which server: `--url=URL`, else IGUANAXTERM_URL, else "url" in
-// <userData>/config.json, else http://127.0.0.1:8765/iguanaxterm. `--local`
-// (or the URL "local") skips the probe and always starts a local server.
+// Naming a server: `--url=URL`, else IGUANAXTERM_URL, else "url" in
+// <userData>/config.json. `--local` (or the URL "local") overrides them.
 //
 // Why a window at all, when the browser works: Chromium's File System Access
 // dialogs refuse anything under /var, which is all of /home on Fedora Atomic;
@@ -21,7 +19,8 @@
 "use strict";
 
 const { app, BrowserWindow, Menu, dialog, session, shell } = require("electron");
-const { spawn } = require("node:child_process");
+const { spawn, spawnSync } = require("node:child_process");
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const http = require("node:http");
 const https = require("node:https");
@@ -31,7 +30,6 @@ const path = require("node:path");
 
 const ROOT = path.resolve(__dirname, "..");
 const APP_PATH = "/iguanaxterm";
-const DEFAULT_URL = `http://127.0.0.1:8765${APP_PATH}`;
 // 127.0.0.1, not localhost (pytincture answers localhost with 400). The
 // launcher's 127.0.0.3 is only about sharing a browser's cookie jar with
 // other pytincture apps; this window has a cookie jar of its own.
@@ -47,17 +45,23 @@ let server = null;
 let serverLog = "";
 let win = null;
 let quitting = false;
+let stopped = false;
+let guacd = null;  // { engine, name, child } while ours runs
+let guacdLog = "";
 
 // ── which server ─────────────────────────────────────────────────────────────
 
+// null: no server named, so run locally.
 function configuredUrl() {
-  if (urlArg) return urlArg;
-  if (process.env.IGUANAXTERM_URL) return process.env.IGUANAXTERM_URL.trim();
+  if (forceLocal) return null;
+  const pick = (value) => (value.trim() && value.trim() !== "local" ? value.trim() : null);
+  if (urlArg) return pick(urlArg);
+  if (process.env.IGUANAXTERM_URL) return pick(process.env.IGUANAXTERM_URL);
   try {
     const config = JSON.parse(fs.readFileSync(path.join(app.getPath("userData"), "config.json"), "utf8"));
-    if (config && typeof config.url === "string" && config.url.trim()) return config.url.trim();
-  } catch { /* no config: the default */ }
-  return DEFAULT_URL;
+    if (config && typeof config.url === "string" && config.url.trim()) return pick(config.url);
+  } catch { /* no config: local */ }
+  return null;
 }
 
 // GET <origin>/healthz: 200 means an IguanaXterm is up there.
@@ -75,7 +79,7 @@ function healthy(origin, timeout = PROBE_TIMEOUT_MS) {
   });
 }
 
-// ── local server (the fallback) ──────────────────────────────────────────────
+// ── local server ──────────────────────────────────────────────
 
 // Same folders as tools/windows/launcher.py, so a native install and this
 // window share one set of sessions.
@@ -117,7 +121,69 @@ function pythonCommand() {
   return [uv, ["run", "python"]];
 }
 
-function startServer(port, data) {
+// ── guacd, for RDP ───────────────────────────────────────────────────────────
+
+// Keep in step with compose.yaml (tests/test_local_install.py checks).
+const GUACD_IMAGE = "docker.io/guacamole/guacd:1.6.0@sha256:8974eaa9ba32f713daf311e7cc8cd7e4cdfba1edea39eed75524e78ef4b08f4f";
+
+// A container of our own, separate from a server install's, on a free port of
+// 127.0.0.1 (guacd has no authentication). The name carries the data folder, so
+// another copy with other data never replaces this one's. Returns what the
+// server needs to know, or {} for no RDP. Not waited for: the server only
+// connects when someone opens an RDP site.
+async function startGuacd(data) {
+  if (process.env.GANXTERM_GUACD !== undefined) return {};  // the user's own (or "" for off)
+  if (process.platform !== "linux") return {};
+  const engine = "podman";
+  if (spawnSync(engine, ["--version"], { stdio: "ignore" }).status !== 0) {
+    console.error("podman not found: RDP is off (INSTALL.md, section 13)");
+    return {};
+  }
+  const port = await freePort();
+  const drives = path.join(data, "drives");
+  fs.mkdirSync(drives, { recursive: true, mode: 0o700 });
+  const tag = crypto.createHash("sha256").update(path.resolve(data)).digest("hex").slice(0, 8);
+  const name = `iguanaxterm-desktop-guacd-${tag}`;
+  // Attached, not -d, so conmon lives exactly as long as this app does. Host
+  // networking, so an RDP site behind this computer's own loopback works.
+  // keep-id makes guacd's user you, so both sides can change drive files.
+  const child = spawn(engine, [
+    "run", "--rm", "--replace", "--name", name, "--label", "app=IguanaXterm",
+    "--network", "host", "--userns=keep-id:uid=10001,gid=999", "--user", "10001:999",
+    "-e", "HOME=/tmp", "-v", `${drives}:/drives:z`,
+    "--entrypoint", "/opt/guacamole/sbin/guacd", GUACD_IMAGE,
+    "-f", "-b", LOCAL_HOST, "-l", String(port), "-L", "info",
+  ], { stdio: ["ignore", "pipe", "pipe"] });
+  guacd = { engine, name, child };
+  const keep = (chunk) => { guacdLog = (guacdLog + chunk).slice(-4000); };
+  child.stdout.on("data", keep);
+  child.stderr.on("data", keep);
+  child.on("error", (error) => keep(String(error)));
+  child.on("exit", (code) => {
+    if (!quitting) console.error(`guacd stopped (code ${code}): RDP is off.\n${guacdLog.slice(-1500)}`);
+  });
+  return {
+    GANXTERM_GUACD: `${LOCAL_HOST}:${port}`,
+    GANXTERM_DRIVE_DIR: drives,
+    GANXTERM_GUACD_DRIVE_DIR: "/drives",
+  };
+}
+
+function stopGuacd() {
+  if (!guacd) return Promise.resolve();
+  const { engine, name, child } = guacd;
+  guacd = null;
+  return new Promise((resolve) => {
+    const stop = spawn(engine, ["stop", "--ignore", "-t", "3", name], { stdio: "ignore" });
+    // A podman still pulling the image has no container to stop: end it too.
+    const done = () => { child.kill("SIGTERM"); resolve(); };
+    stop.on("exit", done);
+    stop.on("error", done);
+    setTimeout(resolve, 12_000).unref();
+  });
+}
+
+function startServer(port, data, extra) {
   const [command, prefix] = pythonCommand();
   const env = {
     ...process.env,
@@ -128,17 +194,15 @@ function startServer(port, data) {
     GANXTERM_ALLOWED_HOSTS: LOCAL_HOST,
     GANXTERM_DOWNLOAD_DIR: downloadsDir(),
     PYTHONUNBUFFERED: "1",
+    ...extra,
   };
   // As the launcher: the first account is admin / change_me, not one left in
   // this environment by something else. Set to values rather than deleted:
   // service.py fills unset variables from a checkout's .env (a developer's
   // has its own admin), and an empty GANXTERM_ADMIN_PASS means the default.
-  // RDP stays as configured: set GANXTERM_GUACD to a guacd this machine can
-  // reach to have it.
   env.GANXTERM_ADMIN_USER = "admin";
   env.GANXTERM_ADMIN_PASS = "";
   delete env.GANXTERM_DOWNLOAD_HOST_DIR;
-  fs.mkdirSync(data, { recursive: true });
   server = spawn(command, [...prefix, "service.py"], {
     cwd: ROOT, env, stdio: ["ignore", "pipe", "pipe"],
   });
@@ -148,6 +212,7 @@ function startServer(port, data) {
   server.on("exit", (code, signal) => {
     server = null;
     if (!quitting) {
+      quitting = true;
       dialog.showErrorBox("IguanaXterm stopped",
         `The local IguanaXterm server exited (${signal || `code ${code}`}).\n\n${serverLog.slice(-3000)}`);
       app.quit();
@@ -165,11 +230,15 @@ async function waitForServer(origin) {
   throw new Error(`The server did not answer within ${START_TIMEOUT_MS / 1000} s.`);
 }
 
+// Resolves when it has exited: uvicorn closes the live SSH/RDP connections.
 function stopServer() {
-  if (!server) return;
+  if (!server) return Promise.resolve();
   const child = server;
-  child.kill("SIGTERM");  // uvicorn closes the live SSH/RDP connections
-  setTimeout(() => { if (child.exitCode === null) child.kill("SIGKILL"); }, 10_000).unref();
+  return new Promise((resolve) => {
+    child.once("exit", resolve);
+    child.kill("SIGTERM");
+    setTimeout(() => { child.kill("SIGKILL"); resolve(); }, 10_000).unref();
+  });
 }
 
 async function startLocal() {
@@ -177,7 +246,8 @@ async function startLocal() {
   const firstRun = !fs.existsSync(path.join(data, "iguanaxterm.db"));
   const port = await freePort();
   const origin = `http://${LOCAL_HOST}:${port}`;
-  startServer(port, data);
+  fs.mkdirSync(data, { recursive: true, mode: 0o700 });
+  startServer(port, data, await startGuacd(data));
   await waitForServer(origin);
   return { url: `${origin}${APP_PATH}`, firstRun };
 }
@@ -269,31 +339,51 @@ if (!app.requestSingleInstanceLock()) {
     Menu.setApplicationMenu(null);
     try {
       const wanted = configuredUrl();
-      if (!forceLocal && wanted !== "local" && await healthy(new URL(wanted).origin)) {
-        createWindow(wanted, "IguanaXterm");
+      if (wanted) {
+        const { origin, host } = new URL(wanted);
+        while (!await healthy(origin)) {
+          const { response } = await dialog.showMessageBox({
+            type: "error",
+            title: "IguanaXterm",
+            message: `No IguanaXterm answers at ${origin}`,
+            detail: "Check the address and that the server is running.",
+            buttons: ["Try again", "Quit"],
+            defaultId: 0,
+            cancelId: 1,
+          });
+          if (response === 1) { app.quit(); return; }
+        }
+        createWindow(wanted, `IguanaXterm (${host})`);
         return;
       }
       const { url, firstRun } = await startLocal();
-      createWindow(url, "IguanaXterm (local)");
+      createWindow(url, "IguanaXterm");
       if (firstRun) {
         dialog.showMessageBox(win, {
           type: "info",
           title: "IguanaXterm — first run",
           message: "Sign in with admin / change_me",
-          detail: "No IguanaXterm server was running, so this window started its own, "
-            + `with its own sessions in ${dataDir()}. IguanaXterm will ask you to `
-            + "choose your own password until you do.",
+          detail: `Your sites and accounts are kept in ${dataDir()}, on this computer only. `
+            + "IguanaXterm will ask you to choose your own password until you do.",
         });
       }
     } catch (error) {
+      if (quitting) return;  // already said why, or the user quit while it started
       console.error(`IguanaXterm could not start: ${error.stack || error}\n${serverLog.slice(-3000)}`);
       quitting = true;
-      stopServer();
       dialog.showErrorBox("IguanaXterm could not start", `${error.message}\n\n${serverLog.slice(-3000)}`);
       app.quit();
     }
   });
 
   app.on("window-all-closed", () => app.quit());
-  app.on("before-quit", () => { quitting = true; stopServer(); });
+  // Wait for the server and guacd: whatever started us (a systemd scope, a
+  // session logging out) may kill what is still running once we are gone.
+  app.on("before-quit", (event) => {
+    if (stopped) return;
+    event.preventDefault();
+    if (quitting === "stopping") return;
+    quitting = "stopping";
+    Promise.all([stopServer(), stopGuacd()]).finally(() => { stopped = true; app.quit(); });
+  });
 }

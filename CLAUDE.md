@@ -64,8 +64,8 @@ appcode/                # pytincture modules_path
   wapyt-99.99.99-*.whl  #   dev wheel the BROWSER installs (not the venv copy)
 tests/                  # CPython unit tests for the pure modules
 tools/windows/          # native Windows install: launcher, build.py, Inno Setup
-desktop/                # Electron window: the running server, else a local service.py
-  install.sh            #   npm ci + Electron binary + ~/.local/share menu entry and icon
+desktop/                # Electron app: the Linux local install (or a named server)
+  install.sh, install.py #  installs a copy in ~/.local/lib/iguanaxterm + menu entry
 ```
 
 ## Running
@@ -82,20 +82,42 @@ or a `podman run` recipe (Podman on Linux) to save folders to a host folder.
 `manage.py` is the admin CLI (`health`, `probe HOST PORT`, `users`,
 `set-role USER admin|power|user`, `reset-password`).
 
-### Desktop app (Electron, 2026-11-20)
+### Two install modes: server and local (2026-11-30)
 
-The LizardKing pattern with a front step. `desktop/install.sh` installs it
-(menu entry runs `desktop/node_modules/electron/dist/electron desktop`, and a
-"Start a local server" action adds `--local`). `main.js` picks a mode:
+**Server** = the container (compose), many accounts. **Local** = one person, one
+computer: `desktop/install.sh` on Linux, the Inno Setup installer on Windows.
+INSTALL.md's opening table is the user-facing version.
+
+### Desktop app (Electron, 2026-11-20), the Linux local install
+
+`desktop/install.sh` → `install.py` builds a copy in `~/.local/lib/iguanaxterm`
+with the repository's shape (`service.py` one folder above `main.js`), its own
+uv-managed Python venv and Electron, so switching branches no longer changes
+the installed app. It reuses `tools/windows/build.py` for the locked packages
+and the browser wheel, stages beside the target and renames. No `.env` is
+copied. `--no-menu --prefix DIR` with `GANXTERM_DATA_DIR` tests it without
+touching the real one. **Don't test it by changing `XDG_DATA_HOME`**: podman and
+uv keep their storage there too.
+
+`main.js` never guesses a mode:
 
 | Mode | When | What |
 |---|---|---|
-| window | `GET <origin>/healthz` answers | Opens that server in the window; quitting leaves it running. Sessions, users and RDP are the container's. |
-| local | nothing answers, or `--local` / URL `local` | Starts `service.py` from this checkout on a free 127.0.0.1 port (`.venv/bin/python`, else `uv run`), data in the launcher's folder (`~/.local/share/iguanaxterm`), folder saves to `~/Downloads/IguanaXterm`. Quitting (or SIGTERM to Electron) stops it. RDP only with `GANXTERM_GUACD` set. |
+| local | no server named, or `--local` / URL `local` | `service.py` on a free 127.0.0.1 port, data in `~/.local/share/iguanaxterm`, folder saves to `~/Downloads/IguanaXterm`, plus our own guacd. Quitting (or SIGTERM) stops both. |
+| window | `--url=`, `IGUANAXTERM_URL`, or `"url"` in `~/.config/IguanaXterm/config.json` | Opens that server; quitting leaves it running. If it is down: Try again / Quit, never a silent local server. |
 
-The URL is `--url=`, else `IGUANAXTERM_URL`, else `"url"` in
-`~/.config/IguanaXterm/config.json` (Electron's userData), else
-`http://127.0.0.1:8765/iguanaxterm`.
+Until 2026-11-30 a server found on 8765 was opened automatically, so one
+app showed two sets of data depending on what was running.
+
+- **guacd** is `iguanaxterm-desktop-guacd-<hash of the data dir>`: podman only,
+  host network, free port on 127.0.0.1, `<data>/drives` as the RDP drives, the
+  image compose.yaml pins (a unit test compares). It runs *attached*, so
+  conmon is Electron's child. Setting `GANXTERM_GUACD` (even empty) disables it.
+- **Quitting waits** for the server and guacd (`before-quit` is held), because a
+  systemd scope kills whatever is left when Electron exits.
+- **`manage.py import-data`** (`install.sh --import VOLUME|backup`) copies a
+  server's data into an install with none. It checks that the key decrypts every
+  stored secret first, and never touches an existing database.
 
 Why bother when the browser works:
 
@@ -123,6 +145,7 @@ Traps:
   or the window goes to the real desktop.
 
 Test: `uv run --with playwright python tests/smoke/desktop_smoke.py`
+(`IX_DESKTOP_ROOT=~/.local/lib/iguanaxterm` tests an installed copy).
 (`IX_DESKTOP_URL=http://127.0.0.1:8765/iguanaxterm` adds the window-mode
 checks against the container).
 

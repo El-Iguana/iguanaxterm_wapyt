@@ -1,6 +1,21 @@
 # Installing IguanaXterm
 
-IguanaXterm runs as a container. You need **Docker** or **Podman** — on
+There are two ways to install IguanaXterm. Pick by who will use it:
+
+| | **Server** | **Local** |
+|---|---|---|
+| For | several people, each with their own account | you, on this computer only |
+| Runs | as a container, all the time | while its window is open (Linux), or in the background (Windows) |
+| Reached from | this computer, and others through HTTPS ([section 9](#9-reaching-iguanaxterm-from-other-machines)) | this computer only |
+| Install | sections 1–11 | Linux: [section 13](#13-local-install-on-linux-desktop-app). Windows: [section 12](#12-windows-without-docker-native-installer). macOS: planned, use the server for now |
+| RDP sites | yes | Linux: yes, with Podman. Windows: no |
+| Data | the `iguanaxterm-data` volume | your own user folder |
+
+The two keep separate data and can be on one computer together. A local install
+on Linux can start with a copy of a server's accounts and sites (section 13).
+
+The rest of this introduction, and sections 1–11, are the **server** install.
+It runs as a container. You need **Docker** or **Podman** — on
 Windows, macOS or Linux — and nothing else: the image builds from this
 repository and fetches everything it needs (Python packages, pytincture and
 the wapyt widgetset) from the internet while it builds.
@@ -8,10 +23,6 @@ the wapyt widgetset) from the internet while it builds.
 - **Disk:** about 1.5 GB for the images and build cache.
 - **Network during the build:** github.com, pypi.org and deb.debian.org.
 - **Time:** the first build takes roughly 3–10 minutes; later ones reuse most of it.
-
-**Windows without Docker?** There is also a native installer, with no
-container engine and no HTTPS: see
-[section 12](#12-windows-without-docker-native-installer).
 
 Every command below is shown for Docker. **For Podman, replace `docker` with
 `podman`** — the compose files, flags and paths are the same, except where a
@@ -32,6 +43,7 @@ shells, both are given.
 10. [Troubleshooting](#10-troubleshooting)
 11. [What was actually tested](#11-what-was-actually-tested)
 12. [Windows without Docker (native installer)](#12-windows-without-docker-native-installer)
+13. [Local install on Linux (desktop app)](#13-local-install-on-linux-desktop-app)
 
 ---
 
@@ -706,3 +718,68 @@ and uninstalls it. The v2.0.0 installer was also installed and used by hand
 on **Windows 11** (2026-09-29), including the tray icon, the first-run
 message box and the Start-menu shortcuts.
 
+
+---
+
+## 13. Local install on Linux (desktop app)
+
+IguanaXterm in a window of its own, for **you, on this computer only**. No
+administrator rights, and nothing keeps running after you close it.
+
+**Needs:** `git`, [uv](https://docs.astral.sh/uv/) and `npm` (with Homebrew:
+`brew install uv node`). **RDP sites also need Podman**; without it everything
+else works and RDP is not offered. (Docker is not used here. To use a guacd of
+your own instead, set `GANXTERM_GUACD=host:port`; `GANXTERM_GUACD=` turns RDP
+off.)
+
+```sh
+git clone https://github.com/El-Iguana/iguanaxterm_wapyt.git
+cd iguanaxterm_wapyt
+desktop/install.sh
+```
+
+**IguanaXterm** is then in the application menu. The first time, sign in as
+**`admin`** with password **`change_me`**; it asks you to choose your own.
+
+**What it does:**
+
+- Installs to `~/.local/lib/iguanaxterm` with its own Python and Electron,
+  about 400 MB. The cloned folder can be changed or deleted afterwards.
+- Opening the window starts a server on a free port of 127.0.0.1 and, for RDP, a
+  `guacd` container that also listens on 127.0.0.1 only. Closing the
+  window stops both.
+- **Your data** (accounts, sites, host keys, the key that encrypts passwords,
+  RDP shared drives) is in `~/.local/share/iguanaxterm`. To back it up, quit and
+  copy that folder; keep `secret.key` with `iguanaxterm.db`.
+- Folders saved on the "server" go to `~/Downloads/IguanaXterm`.
+
+**Start with a server's accounts and sites.** This works once, while the local
+install has no data of its own. Stop the server container first:
+
+```sh
+desktop/install.sh --import iguanaxterm-data       # a Podman volume
+desktop/install.sh --import iguanaxterm-data.tgz   # a backup (section 7), e.g. from Docker
+```
+
+The server's data is only read, and the two are separate from then on. Folders
+saved on the server and RDP shared drives are not copied. If the server sets
+`GANXTERM_SECRET_KEY`, set it for this command too; it is saved as the
+local install's `secret.key`.
+
+**Open someone's server in the window instead:** start it with
+`--url=https://terminal.example.com/iguanaxterm`, set `IGUANAXTERM_URL`, or put
+`{"url": "..."}` in `~/.config/IguanaXterm/config.json`. It then starts nothing
+here, and says so if that server does not answer. `--local` overrides this.
+
+**Update:** quit IguanaXterm, `git pull`, run `desktop/install.sh` again.
+**Uninstall:** `desktop/install.sh --uninstall`. Your data is kept.
+
+**Forgot the password?**
+
+```sh
+cd ~/.local/lib/iguanaxterm
+GANXTERM_DATA_DIR=~/.local/share/iguanaxterm .venv/bin/python manage.py reset-password admin
+```
+
+**Tested:** on Bazzite (Fedora, Podman): install, import, update, uninstall,
+and `tests/smoke/desktop_smoke.py` against the installed copy.

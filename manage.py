@@ -9,6 +9,7 @@ IguanaXterm administration from the command line.
     python manage.py set-role alice power    # admin, power or user
     python manage.py reset-password admin    # prompts for the new password
     python manage.py reset-password alice --create   # …or makes an admin
+    python manage.py import-data backup.tgz  # a server's data into an empty install
 
 In a container (compose):
 
@@ -171,6 +172,109 @@ def reset_password(username: str, create: bool, from_stdin: bool) -> int:
     return 0
 
 
+_IMPORT_FILES = ("iguanaxterm.db", "iguanaxterm.db-wal", "secret.key", "session.key")
+
+
+def _collect(source: Path, into: Path) -> None:
+    """Copy just the data files out of a folder or a .tar/.tgz backup."""
+    import shutil
+    import tarfile
+
+    if source.is_dir():
+        for name in _IMPORT_FILES:
+            if (source / name).is_file():
+                shutil.copyfile(source / name, into / name)
+        return
+    with tarfile.open(source) as archive:
+        for member in archive:
+            # By exact name at the top level, read as a stream: nothing in the
+            # archive decides where anything is written.
+            name = member.name.removeprefix("./")
+            if name in _IMPORT_FILES and member.isfile():
+                with open(into / name, "wb") as out:
+                    shutil.copyfileobj(archive.extractfile(member), out)
+
+
+def import_data(source: Path) -> int:
+    """
+    Bring accounts, sites, pins and layouts into an install that has none.
+
+    Everything is checked in a scratch folder first, including that the key
+    really decrypts what is stored; an existing database is never touched.
+    """
+    import shutil
+    import sqlite3
+    import tarfile
+    import tempfile
+    from contextlib import closing
+
+    from cryptography.fernet import Fernet, InvalidToken
+
+    from services.db import DATA_DIR
+
+    if (DATA_DIR / "iguanaxterm.db").exists():
+        print(f"{DATA_DIR} already has a database; nothing was imported. Move that\n"
+              "folder away first if you mean to replace it.", file=sys.stderr)
+        return 1
+    DATA_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with tempfile.TemporaryDirectory(prefix=".import-", dir=DATA_DIR) as scratch:
+        work = Path(scratch)
+        try:
+            _collect(source, work)
+        except (OSError, tarfile.TarError) as exc:
+            print(f"Cannot read {source}: {exc}", file=sys.stderr)
+            return 1
+        if not (work / "iguanaxterm.db").is_file():
+            print(f"No iguanaxterm.db in {source}.", file=sys.stderr)
+            return 1
+        try:
+            # Opening it replays the WAL; the backup is then one whole file.
+            with closing(sqlite3.connect(work / "iguanaxterm.db")) as old, \
+                    closing(sqlite3.connect(work / "whole.db")) as new:
+                old.backup(new)
+                # Not WAL in the copy, so no -wal is left beside it; get_db()
+                # turns it back on.
+                new.execute("PRAGMA journal_mode = DELETE")
+                columns = [row[1] for row in new.execute("PRAGMA table_info(sessions)")]
+                stored = [
+                    value for row in new.execute("SELECT * FROM sessions")
+                    for value in row if isinstance(value, str) and value.startswith("fernet:")
+                ] if columns else []
+                counts = [new.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                          for table in ("users", "sessions")]
+        except sqlite3.Error as exc:
+            print(f"Not a usable IguanaXterm database: {exc}", file=sys.stderr)
+            return 1
+
+        key_file = work / "secret.key"
+        # A server may pin its key in the environment instead of the file.
+        pinned = os.environ.get("GANXTERM_SECRET_KEY", "").strip()
+        if pinned:
+            key_file.write_bytes(pinned.encode())
+        if stored:
+            if not key_file.is_file():
+                print("The backup has saved passwords but no secret.key. If the server sets\n"
+                      "GANXTERM_SECRET_KEY, set it here too and import again.", file=sys.stderr)
+                return 1
+            try:
+                fernet = Fernet(key_file.read_bytes().strip())
+                for value in stored:
+                    fernet.decrypt(value.removeprefix("fernet:").encode())
+            except (InvalidToken, ValueError):
+                print("The key does not decrypt the saved passwords; nothing was imported.\n"
+                      "If the server sets GANXTERM_SECRET_KEY, set it here too.", file=sys.stderr)
+                return 1
+
+        # The database last: it is what marks an install as having data.
+        for origin, name in (("secret.key", "secret.key"), ("session.key", "session.key"),
+                             ("whole.db", "iguanaxterm.db")):
+            if (work / origin).is_file():
+                os.chmod(work / origin, 0o600)
+                shutil.move(work / origin, DATA_DIR / name)
+    print(f"Imported {counts[0]} account(s) and {counts[1]} site(s) into {DATA_DIR}.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     _load_dotenv()
     parser = argparse.ArgumentParser(prog="manage.py", description=__doc__.split("\n\n")[0])
@@ -188,7 +292,11 @@ def main(argv: list[str] | None = None) -> int:
     reset.add_argument("username")
     reset.add_argument("--create", action="store_true", help="create an administrator if missing")
     reset.add_argument("--password-stdin", action="store_true", help="read the password from stdin")
+    import_cmd = commands.add_parser("import-data", help="copy a server's data into an empty install")
+    import_cmd.add_argument("source", type=Path, help="a data folder, or a .tar/.tgz of the data volume")
     args = parser.parse_args(argv)
+    if args.command == "import-data":
+        return import_data(args.source)
     if args.command == "health":
         return health(args.rdp)
     if args.command == "probe":

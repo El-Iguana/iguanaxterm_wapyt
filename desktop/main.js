@@ -34,6 +34,7 @@ const APP_PATH = "/iguanaxterm";
 // launcher's 127.0.0.3 is only about sharing a browser's cookie jar with
 // other pytincture apps; this window has a cookie jar of its own.
 const LOCAL_HOST = "127.0.0.1";
+const LOCAL_LOGIN_HOURS = "720";  // as tools/windows/launcher.py
 const PROBE_TIMEOUT_MS = 2_000;
 const START_TIMEOUT_MS = 120_000;  // the first start builds pytincture's browser assets
 
@@ -193,6 +194,8 @@ function startServer(port, data, extra) {
     GANXTERM_CANONICAL_ORIGIN: `http://${LOCAL_HOST}:${port}`,
     GANXTERM_ALLOWED_HOSTS: LOCAL_HOST,
     GANXTERM_DOWNLOAD_DIR: downloadsDir(),
+    // One person on their own computer: stay signed in for 30 days.
+    GANXTERM_LOGIN_IDLE_HOURS: process.env.GANXTERM_LOGIN_IDLE_HOURS || LOCAL_LOGIN_HOURS,
     PYTHONUNBUFFERED: "1",
     ...extra,
   };

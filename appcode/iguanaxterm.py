@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import html
+import time
 import traceback
 
 import js
@@ -280,6 +281,7 @@ class IguanaXterm(MainWindow):
         # then any colours, radius and font saved there. Both live in this
         # browser's localStorage only.
         self._load_css()
+        self._load_signin()
         self.set_theme(self._saved_mode())
         restore_theme(_THEME_KEY)
         # pytincture's bootstrap page leaves the tab title empty once the app
@@ -336,6 +338,39 @@ class IguanaXterm(MainWindow):
         link.rel = "stylesheet"
         link.href = f"/static/iguanaxterm.css?v={VERSION}"
         js.document.head.appendChild(link)
+
+    def _load_signin(self) -> None:
+        """
+        The sign-in prompt for an expired login (static/signin.js). It knows
+        who to ask for once _load_identity has run.
+        """
+        script = js.document.createElement("script")
+        script.src = f"/static/signin.js?v={VERSION}"
+        js.document.head.appendChild(script)
+        self._signed_in_at = 0.0
+
+        def _done(lost) -> None:
+            if int(lost):
+                self._toast("Signed in. Your last action gave up waiting; please repeat it.",
+                            kind="warning")
+
+        self._signin_proxy = create_proxy(_done)
+
+    async def _signed_in(self, max_age: float = 0) -> None:
+        """
+        Ask for the password now if the login has expired.
+
+        For what a 401 can't stop: a refused WebSocket says only that it
+        failed, and an upload is an XHR. Any BFF call will do, and it renews
+        the login too. Within ``max_age`` seconds of the last, skip it.
+        """
+        if max_age and time.monotonic() - self._signed_in_at < max_age:
+            return
+        try:
+            await UserService().me_async()
+        except Exception:  # noqa: BLE001 - what follows reports its own failure
+            return
+        self._signed_in_at = time.monotonic()
 
     async def _boot_workspace(self) -> None:
         # The layout names session ids, so the session list has to be in hand
@@ -668,7 +703,7 @@ class IguanaXterm(MainWindow):
 
             reconnect = event.target.closest("[data-reconnect]")
             if reconnect:
-                self._connect_pane(reconnect.dataset.reconnect)
+                _spawn(self._reconnect_signed_in(str(reconnect.dataset.reconnect)), "reconnect")
 
         self._toolbar_proxy = create_proxy(_on_click)
         js.document.addEventListener("click", self._toolbar_proxy)
@@ -703,6 +738,9 @@ class IguanaXterm(MainWindow):
 
     async def _load_identity(self) -> None:
         self._me = await UserService().me_async()
+        if getattr(js.window, "IxSignIn", None):
+            js.window.IxSignIn.user = self._me.get("username", "")
+            js.window.IxSignIn.ondone = self._signin_proxy
         try:
             self._features = await SessionService().features_async()
         except Exception:
@@ -1120,7 +1158,8 @@ class IguanaXterm(MainWindow):
         except Exception:
             self._toast("Could not sign out.", kind="error")
             return
-        if not response.ok:
+        # 401: the login has expired, so there is nothing left to sign out of.
+        if not response.ok and response.status != 401:
             self._toast("Could not sign out.", kind="error")
             return
 
@@ -1136,7 +1175,15 @@ class IguanaXterm(MainWindow):
         """
         if not node_id or not str(node_id).startswith("sess_"):
             return
-        self._open_pane(int(str(node_id)[5:]))
+        _spawn(self._connect_signed_in(int(str(node_id)[5:])), "connect")
+
+    async def _connect_signed_in(self, session_id: int) -> None:
+        await self._signed_in()
+        self._open_pane(session_id)
+
+    async def _reconnect_signed_in(self, pane_id: str) -> None:
+        await self._signed_in()
+        self._connect_pane(pane_id)
 
     def _open_pane(
         self,
@@ -2203,6 +2250,7 @@ class IguanaXterm(MainWindow):
             return
         self._reconnecting_all = True
         try:
+            await self._signed_in()
             for index, pane_id in enumerate(queue, start=1):
                 pane = self._panes.get(pane_id)
                 if pane is None or pane["dialled"]:
@@ -2899,6 +2947,7 @@ class IguanaXterm(MainWindow):
             if picked.path and picked.path != picked.name:
                 fields["relative_path"] = picked.path
 
+            await self._signed_in(max_age=60)
             outcome = await filetransfer.upload(
                 url, picked.id, fields, transfer_id,
                 self._queue_progress(tab_id, transfer_id),

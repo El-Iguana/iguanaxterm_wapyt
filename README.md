@@ -234,6 +234,8 @@ To develop against a local pytincture checkout instead of the pinned PyPI releas
 | `GANXTERM_MAX_UPLOAD_BYTES` | `68719476736` (64 GiB) | Largest single upload. Every other request stays capped at 2 MiB |
 | `GANXTERM_DOWNLOAD_DIR` | `$GANXTERM_DATA_DIR/downloads` | Where folder downloads are saved on the server, one subfolder per user |
 | `GANXTERM_DOWNLOAD_HOST_DIR` | `~/Downloads/IguanaXterm` | Host folder mounted at `/downloads` by the downloads options (INSTALL.md §6); also what messages show |
+| `GANXTERM_LOGIN_IDLE_HOURS` | `8` (local installs: `720`, 30 days) | How long a login lasts without activity. Typing in a terminal or desktop doesn't count; opening, browsing and reloading do |
+| `GANXTERM_LOGIN_MAX_HOURS` | `24`, or the idle time if longer | How long a login lasts at most. Changing a password or role doesn't end logins that already exist |
 | `GANXTERM_UPDATE_CHECK` | `on` | `off` stops the server asking GitHub whether a newer release is out (About, and the toolbar's *Update* badge) |
 | `GANXTERM_BIND` | `0.0.0.0` | Listen address (`127.0.0.1` with host networking) |
 | `PORT` | `8765` | Listen port of the service itself |

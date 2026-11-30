@@ -14,6 +14,7 @@ widgetset and the entrypoint.
 from __future__ import annotations
 
 import ipaddress
+import math
 import os
 import re
 import sys
@@ -151,6 +152,31 @@ def allowed_hosts() -> tuple[str, ...]:
     return tuple(dict.fromkeys(hosts))
 
 
+def login_lifetime() -> tuple[int, int]:
+    """
+    ``(idle, absolute)`` seconds a login lasts: without a request, and at most.
+
+    pytincture reads AUTH_SESSION_* only outside service mode, where
+    PytinctureConfig's own defaults win, so these have to be passed to it.
+    """
+    def hours(name: str, default: float) -> float:
+        raw = os.getenv(name, "").strip()
+        try:
+            value = float(raw) if raw else default
+        except ValueError:
+            value = math.nan
+        # A minute to a year: NaN and infinity fail the comparison too.
+        if not 1 / 60 <= value <= 8760:
+            sys.exit(f"{name}={raw!r}: give a number of hours between 0.017 (a minute) and 8760 (a year)")
+        return value
+
+    idle = hours("GANXTERM_LOGIN_IDLE_HOURS", 8)
+    most = hours("GANXTERM_LOGIN_MAX_HOURS", max(24, idle))
+    if most < idle:
+        sys.exit("GANXTERM_LOGIN_MAX_HOURS is shorter than GANXTERM_LOGIN_IDLE_HOURS")
+    return math.ceil(idle * 3600), math.ceil(most * 3600)
+
+
 def is_loopback_deployment(origin: str) -> bool:
     """True when this process is serving plain HTTP on localhost."""
     parsed = urlsplit(origin)
@@ -243,6 +269,7 @@ def build_app():
             flush=True,
         )
 
+    idle_seconds, most_seconds = login_lifetime()
     application = create_app(
         PytinctureConfig(
             modules_path=str(APPCODE),
@@ -254,6 +281,10 @@ def build_app():
             # once. _CSRF_COOKIES in appcode must match (a test checks).
             cookie_namespace=COOKIE_NAMESPACE,
             session_secret=session_secret(),
+            session_max_age_seconds=idle_seconds,
+            session_absolute_max_age_seconds=most_seconds,
+            # Off here, but checked against the login's lifetime regardless.
+            bff_replay_token_ttl_seconds=min(300, idle_seconds),
             allowed_hosts=allowed_hosts(),
             canonical_origin=origin,
             trusted_proxy_headers=not loopback,

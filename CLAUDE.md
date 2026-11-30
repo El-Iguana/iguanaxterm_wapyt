@@ -149,6 +149,33 @@ Test: `uv run --with playwright python tests/smoke/desktop_smoke.py`
 (`IX_DESKTOP_URL=http://127.0.0.1:8765/iguanaxterm` adds the window-mode
 checks against the container).
 
+### How long a login lasts, and signing in again (2026-11-30)
+
+`service.login_lifetime()` passes `GANXTERM_LOGIN_IDLE_HOURS` (8; local installs
+720, set by `main.js` and `launcher.py`) and `GANXTERM_LOGIN_MAX_HOURS` (24, or
+the idle time if longer) to `PytinctureConfig`. **`AUTH_SESSION_MAX_AGE_SECONDS`
+in the environment does nothing**: in service mode the config's own defaults win.
+A bad value stops the start.
+
+Only HTTP responses renew the cookie, so terminal and desktop traffic doesn't.
+Sockets are checked when they open, so they outlive the login.
+
+`static/signin.js` wraps `window.fetch`: pytincture's stubs answer a 401 by
+navigating to `/login`, which closed every open connection. It asks for the
+password in a native modal `<dialog>` (inert page: nothing typed can reach a
+terminal) and repeats the refused request with the new CSRF token. It signs in
+through pytincture's JSON route `/<app>/auth/mcp`, as the same account only.
+
+- **Replay tokens must stay off** (`enable_bff_replay_tokens`): they are bound to
+  the old `session_id`, so a page could not go on after signing in again.
+- **Stubs give up after 35 s**, so a slower sign-in loses that one action; the
+  page says so.
+- **A refused WebSocket can't say 401** (the close before accept is a plain 403,
+  1006 in the browser) and uploads are XHR. `_signed_in()` makes a BFF call
+  before connecting, reconnecting and uploading.
+
+Test: `uv run --with playwright python tests/smoke/signin_smoke.py`.
+
 ### How the image is built (2026-09-26)
 
 Same design as Monguana's: the `Containerfile` builds from a plain clone — a

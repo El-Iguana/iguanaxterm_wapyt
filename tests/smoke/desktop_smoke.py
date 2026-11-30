@@ -193,6 +193,9 @@ def local_mode(pw, scratch: Path) -> None:
             raise
         check("first account signs in with admin / change_me", True)
         check("data lands in GANXTERM_DATA_DIR", (data / "iguanaxterm.db").exists())
+        cookie = next((c for c in page.context.cookies() if c["name"].endswith("-session")), None)
+        days = (cookie["expires"] - time.time()) / 86400 if cookie else 0
+        check("stays signed in for 30 days", 29.9 < days < 30.1, f"{days:.2f}")
         check("home screen shows", page.locator("#ix-home").count() == 1)
         if shutil.which("podman"):
             deadline, ready = time.monotonic() + 60, False

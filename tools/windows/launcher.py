@@ -228,6 +228,9 @@ def start_server(port: int) -> subprocess.Popen:
         "PYTHONUTF8": "1",
         "PYTHONIOENCODING": "utf-8",
     })
+    # One person on their own computer: stay signed in for 30 days (as
+    # desktop/main.js).
+    env["GANXTERM_LOGIN_IDLE_HOURS"] = env.get("GANXTERM_LOGIN_IDLE_HOURS") or "720"
     # The first account gets the default password (change_me), not one
     # left in this machine's environment by something else. The downloads
     # folder is real here, so there is no container path to translate.

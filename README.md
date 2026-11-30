@@ -1,13 +1,26 @@
 # IguanaXterm
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.6.0-green.svg)]()
+[![Version](https://img.shields.io/badge/version-2.7.0-green.svg)]()
 
-A browser-based SSH/Telnet terminal manager with SFTP and FTP file browsing,
-and remote desktops over VNC. Manage all your remote
-connections from a single web UI — no client software required. Tile them side
-by side, or keep them in tabs; either way the workspace is there when you come
+SSH and Telnet terminals, **Windows remote desktops over RDP**, VNC, and SFTP
+and FTP file browsing, all from one page. Run it as a server that your team
+opens in a browser, or as a desktop app for yourself. Tile connections side by
+side, or keep them in tabs; either way the workspace is there when you come
 back.
+
+**Highlights**
+
+- **RDP in a pane, next to your terminals**: live resize, clipboard both ways,
+  sound, a shared drive and printing to PDF, with the password kept on the
+  server and the certificate pinned. [More](#rdp-windows-desktops)
+- **RDP through SSH**: reach a desktop only an SSH machine can see, with no
+  port opened to it
+- **Terminals and files together**: each connection has its own shell and its own
+  file browser, over SSH, SFTP or FTP/FTPS
+- **Share access without sharing passwords**: people connect with stored logins
+  they never see
+- **Two ways to install**: a [server for several people, or a local app](#installing)
 
 ![IguanaXterm: sessions in folders, and four tiled panes: SSH terminals on three servers and a file browser in a backups folder](docs/images/iguanaxterm.png)
 
@@ -78,17 +91,30 @@ connect or fail, so it never makes the burst that restoring avoids.
   passphrase is stored encrypted like the key (DSA is gone; Paramiko 5
   dropped it)
 
-### Remote desktops
+### RDP (Windows desktops)
 
-- **RDP (Windows) desktops** (container installs) — through Apache
-  Guacamole's guacd, the FreeRDP-based proxy, in a private sidecar container.
-  NLA, TLS and RDP security; the login stays on the server; the remote screen
-  follows the pane; clipboard both ways; the desktop's sound, with a Mute
-  button; performance presets for fast or slow links; desktops behind a
-  Remote Desktop Gateway; a shared drive that Windows sees and the pane's Files
-  tab browses; printing to a PDF that downloads; Ctrl+Alt+Del, Windows key and fullscreen buttons; tunnels through SSH like VNC; and each server's
-  certificate is **pinned on first use** like an SSH host key, with guacd told
-  to accept exactly that certificate
+Windows, or any RDP server such as xrdp, in a pane like any other connection.
+The RDP work is done by [Apache Guacamole](https://guacamole.apache.org/)'s
+guacd, which uses FreeRDP, in a private container of its own.
+
+| | |
+|---|---|
+| **Screen** | Follows the pane as you resize or tile it, fills the screen, or keeps a fixed size. Performance presets for fast and slow links, and an every-pixel option for high-DPI screens |
+| **Clipboard and sound** | Clipboard both ways; the desktop's sound, with a Mute button per site |
+| **Files** | A shared drive Windows sees as **IguanaXterm** and the pane's Files tab browses, one folder per person, optionally one-way |
+| **Printing** | Print to **IguanaXterm PDF** in Windows and the PDF downloads here (not yet tried on a real Windows machine) |
+| **Reaching it** | Directly, through one of your saved SSH sessions, or through a Remote Desktop Gateway (not yet tried on a real gateway) |
+| **Logins** | NLA, TLS or legacy RDP security; domains; the admin console session |
+| **Keys** | Buttons for Ctrl+Alt+Del and the Windows key; each site's keyboard layout |
+| **Security** | The password never reaches the browser. Each server's certificate is **pinned on first use**, like an SSH host key, and a changed one is refused |
+
+RDP comes with the server install and the Linux desktop app (with Podman). The
+Windows installer doesn't have it, because guacd runs on Linux only. Sessions
+don't span several monitors. Every setting is in the
+[wiki](https://github.com/El-Iguana/iguanaxterm_wapyt/wiki/Remote-Desktops#rdp-desktops).
+
+### VNC
+
 - **VNC in a pane** — a remote desktop tiles, maximizes and restores like any
   other connection, scaled to fit its tile, with a Ctrl+Alt+Del button
   (the browser cannot pass that combination through itself)
@@ -156,6 +182,9 @@ from `x11vnc -storepasswd`, and **Connect** set to that machine's SSH session.
 
 ### Accounts
 
+- **Sign in again without losing anything** — when a login expires, the password
+  is asked for over the page while terminals and desktops keep running. How long
+  a login lasts is [configurable](#configuration)
 - **Multi-user** — private session libraries, plus an admin panel
 - **Three roles** — Admin, Power User (saves their own sites, sets up Users)
   and User (connects to the sites shared with them, can't change any)
@@ -171,6 +200,7 @@ from `x11vnc -storepasswd`, and **Connect** set to that machine's SSH session.
 | UI | Python in the browser (Pyodide) + wapyt widgets |
 | Backend | pytincture (FastAPI) + Uvicorn |
 | SSH/SFTP | Paramiko |
+| RDP | guacd 1.6 (FreeRDP) in a private container, guacamole-common-js 1.6 (vendored); login and certificate pinning server-side |
 | VNC | noVNC 1.7 (vendored), with the RFB login done server-side |
 | FTP/FTPS | ftplib, behind a paramiko-shaped adapter |
 | Telnet | asyncio + an RFC 854/1073 IAC parser |
@@ -235,7 +265,7 @@ To develop against a local pytincture checkout instead of the pinned PyPI releas
 | `GANXTERM_DOWNLOAD_DIR` | `$GANXTERM_DATA_DIR/downloads` | Where folder downloads are saved on the server, one subfolder per user |
 | `GANXTERM_DOWNLOAD_HOST_DIR` | `~/Downloads/IguanaXterm` | Host folder mounted at `/downloads` by the downloads options (INSTALL.md §6); also what messages show |
 | `GANXTERM_LOGIN_IDLE_HOURS` | `8` (local installs: `720`, 30 days) | How long a login lasts without activity. Typing in a terminal or desktop doesn't count; opening, browsing and reloading do |
-| `GANXTERM_LOGIN_MAX_HOURS` | `24`, or the idle time if longer | How long a login lasts at most. Changing a password or role doesn't end logins that already exist |
+| `GANXTERM_LOGIN_MAX_HOURS` | `24`, or the idle time if longer | How long a login lasts at most. Changing a password doesn't end logins that already exist |
 | `GANXTERM_UPDATE_CHECK` | `on` | `off` stops the server asking GitHub whether a newer release is out (About, and the toolbar's *Update* badge) |
 | `GANXTERM_BIND` | `0.0.0.0` | Listen address (`127.0.0.1` with host networking) |
 | `PORT` | `8765` | Listen port of the service itself |

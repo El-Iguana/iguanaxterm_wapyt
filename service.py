@@ -346,8 +346,9 @@ class PipeSafeStream:
             return len(data)
         try:
             return self._stream.write(data)
-        except (BrokenPipeError, ValueError):
-            # ValueError: the underlying file was closed.
+        except (OSError, ValueError):
+            # OSError: EPIPE (BrokenPipeError) on Linux, a plain EINVAL on
+            # Windows. ValueError: the underlying file was closed.
             self.broken = True
             return len(data)
 
@@ -356,7 +357,7 @@ class PipeSafeStream:
             return
         try:
             self._stream.flush()
-        except (BrokenPipeError, ValueError):
+        except (OSError, ValueError):
             self.broken = True
 
     def __getattr__(self, name):

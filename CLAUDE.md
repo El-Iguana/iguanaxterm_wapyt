@@ -379,7 +379,7 @@ widgetset discovery: it exposes only a `.pth` and dist-info, so
 `distribution.files` never lists `wapyt/__init__.py` and
 `PathFinder.find_spec()` returns `origin=None` for the editable finder. The
 bootstrap page shipped `widgetlib: ""` and the app loaded with no widgets and
-no error. The pin is 1.0.0 now, which discovers editable installs.
+no error. The pin is 1.0.4 now, which discovers editable installs.
 `pyproject.toml` still says `editable = false` so development installs the
 built wheel the image and the Windows bundle ship.
 

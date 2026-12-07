@@ -357,7 +357,7 @@ requires-dist = [
     { name = "cryptography", specifier = ">=42.0.0" },
     { name = "paramiko", specifier = ">=3.4.0" },
     { name = "python-multipart", specifier = ">=0.0.9" },
-    { name = "pytincture", specifier = "==1.0.0" },
+    { name = "pytincture", specifier = "==1.0.4" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.30.0" },
     { name = "wapyt", directory = "../wa_pytincture_widgetset" },
 ]
@@ -684,7 +684,7 @@ wheels = [
 
 [[package]]
 name = "pytincture"
-version = "1.0.0"
+version = "1.0.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "fastapi" },
@@ -696,9 +696,9 @@ dependencies = [
     { name = "starlette" },
     { name = "uvicorn" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/9c/54/0e5a83cae9be8cc109e518e283a9aa253d6e2534665a94e07a717ca02817/pytincture-1.0.0.tar.gz", hash = "sha256:5abb712ba53b3bf5e2fc3bbe2ce05c93482856ff033b96e2094d5f8dfd3a6831", size = 7387640, upload-time = "2026-10-18T03:01:43.206Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/61/8b/82cdd0cdbdf1f4c330dfe0c475b853cd3b34ad352a3aed5c381326f6e096/pytincture-1.0.4.tar.gz", hash = "sha256:79505a6d90fe7e03cc023111c68b524a45feb4db9ebd21ec3f420d8229091332", size = 7483000, upload-time = "2026-11-17T21:04:49.823Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/e0/72/483a79c74595d14b669773402d45848754b3b696cc4a4fb8faba31766f2b/pytincture-1.0.0-py3-none-any.whl", hash = "sha256:27fcddb551619f998c879c938ffe1f038ea7e13afc9cf528f1f70fcc1518c828", size = 7432720, upload-time = "2026-10-18T03:01:41.16Z" },
+    { url = "https://files.pythonhosted.org/packages/2b/6c/81602b512d1f1c845e6f1805647be3ba47aa5e1a5f4a2598ef47230c4ddd/pytincture-1.0.4-py3-none-any.whl", hash = "sha256:2ea4f4197f0ee86f02556362c36b6634d6f194cdca78261e77e00ffab88b9c73", size = 7533819, upload-time = "2026-11-17T21:04:47.737Z" },
 ]
 
 [[package]]

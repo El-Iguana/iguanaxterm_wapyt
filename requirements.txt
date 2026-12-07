@@ -2,7 +2,7 @@
 #
 # pytincture comes from PyPI, pinned to the release this app was verified
 # against (keep it in step with pyproject.toml).
-pytincture==1.0.0
+pytincture==1.0.4
 paramiko>=3.4.0
 bcrypt>=4.1.0
 cryptography>=42.0.0

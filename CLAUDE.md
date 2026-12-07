@@ -16,7 +16,7 @@ shared with Monguana's phase 40).
 
 Siblings under `~/Development/Pytinc/`, each with its own `CLAUDE.md`:
 
-- `pytincture/` — the framework, pinned to `1.0.0` from PyPI in `pyproject.toml`
+- `pytincture/` — the framework, pinned to `1.0.4` from PyPI in `pyproject.toml`
   *and* `requirements.txt` (keep them in step).
 - `wa_pytincture_widgetset/` — **wapyt**, the widgetset. This app added four
   widgets to it: `Terminal`, `Form`, `DataTable`, `Tree`.

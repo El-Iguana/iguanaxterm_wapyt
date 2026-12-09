@@ -330,7 +330,7 @@ wheels = [
 
 [[package]]
 name = "iguanaxterm"
-version = "2.7.1"
+version = "2.7.2"
 source = { editable = "." }
 dependencies = [
     { name = "argon2-cffi" },
@@ -357,7 +357,7 @@ requires-dist = [
     { name = "cryptography", specifier = ">=42.0.0" },
     { name = "paramiko", specifier = ">=3.4.0" },
     { name = "python-multipart", specifier = ">=0.0.9" },
-    { name = "pytincture", specifier = "==1.0.4" },
+    { name = "pytincture", specifier = "==1.1.0" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.30.0" },
     { name = "wapyt", directory = "../wa_pytincture_widgetset" },
 ]
@@ -684,7 +684,7 @@ wheels = [
 
 [[package]]
 name = "pytincture"
-version = "1.0.4"
+version = "1.1.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "fastapi" },
@@ -696,9 +696,9 @@ dependencies = [
     { name = "starlette" },
     { name = "uvicorn" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/61/8b/82cdd0cdbdf1f4c330dfe0c475b853cd3b34ad352a3aed5c381326f6e096/pytincture-1.0.4.tar.gz", hash = "sha256:79505a6d90fe7e03cc023111c68b524a45feb4db9ebd21ec3f420d8229091332", size = 7483000, upload-time = "2026-11-17T21:04:49.823Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/6b/4f/7173f43d80a14d3cb2feb3174bb7995e72b41345e9cbfbe15b625299b152/pytincture-1.1.0.tar.gz", hash = "sha256:65b0c9f7bfe2d0d059ac71af53e0bdf218de86a70bbc3cf6e1cd8ccfc9ad28c9", size = 7524634, upload-time = "2026-12-09T22:10:02.311Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/2b/6c/81602b512d1f1c845e6f1805647be3ba47aa5e1a5f4a2598ef47230c4ddd/pytincture-1.0.4-py3-none-any.whl", hash = "sha256:2ea4f4197f0ee86f02556362c36b6634d6f194cdca78261e77e00ffab88b9c73", size = 7533819, upload-time = "2026-11-17T21:04:47.737Z" },
+    { url = "https://files.pythonhosted.org/packages/34/95/11d4bb6242c24dae51d4091ed539337f5b3233fb10991629064b95f071bf/pytincture-1.1.0-py3-none-any.whl", hash = "sha256:861806e5be4f665576be9e5371695753fce9e77bc111300a60ea66f204477b7a", size = 7578698, upload-time = "2026-12-09T22:10:00.228Z" },
 ]
 
 [[package]]

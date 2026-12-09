@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "iguanaxterm"
-version = "2.7.1"
+version = "2.7.2"
 description = "SSH/Telnet terminals, RDP and VNC desktops and SFTP/FTP files in one page — pytincture + wapyt"
 readme = "README.md"
 license = { text = "MIT" }

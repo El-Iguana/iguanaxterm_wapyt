@@ -1,7 +1,7 @@
 # IguanaXterm
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.7.1-green.svg)]()
+[![Version](https://img.shields.io/badge/version-2.7.2-green.svg)]()
 
 SSH and Telnet terminals, **Windows remote desktops over RDP**, VNC, and SFTP
 and FTP file browsing, all from one page. Run it as a server that your team

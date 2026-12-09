@@ -26,8 +26,8 @@ ARG PYTHON_IMAGE=docker.io/library/python:3.13-slim
 # ── wapyt source, from GitHub ────────────────────────────────────────────────
 FROM ${PYTHON_IMAGE} AS wapyt-git
 ARG WAPYT_REPO=https://github.com/WAwesome-AI/wa_pytincture_widgetset.git
-# The commit IguanaXterm was verified against (wapyt 0.3.1 + the upload-picker fix, main 824e81e). Bump deliberately.
-ARG WAPYT_REF=824e81ea5ad65db0e82e4c5b24ba9e60982c2bd3
+# The commit IguanaXterm was verified against (wapyt 0.3.2, tag v0.3.2). Bump deliberately.
+ARG WAPYT_REF=8b30dd3bac5ae39794cd37e1b619081bf78425b5
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 RUN git clone --filter=blob:none "$WAPYT_REPO" /src \

@@ -31,7 +31,7 @@ jobs:
       run:
         shell: pwsh
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           path: iguanaxterm_wapyt
 
@@ -43,13 +43,13 @@ jobs:
           $ref = (Select-String -Path iguanaxterm_wapyt/Containerfile -Pattern '^ARG WAPYT_REF=(\S+)').Matches[0].Groups[1].Value
           "ref=$ref" >> $env:GITHUB_OUTPUT
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: WAwesome-AI/wa_pytincture_widgetset
           ref: ${{ steps.wapyt.outputs.ref }}
           path: wa_pytincture_widgetset
 
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
         with:
           python-version: "3.13"
 
@@ -69,7 +69,7 @@ jobs:
         working-directory: iguanaxterm_wapyt
         run: uv run --frozen python tools/windows/build.py --installer
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: iguanaxterm-windows-setup
           path: iguanaxterm_wapyt/dist/IguanaXterm-*-setup.exe

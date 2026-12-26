@@ -424,18 +424,51 @@ def test_a_check_that_fails_leaves_nothing_behind(monkeypatch):
     monkeypatch.setattr(pool, "_dial", lambda *_args: client)
     monkeypatch.setattr(pool, "no_longer", _locked)
     channels = pool.SFTPPool()
+    older = pool._PooledConnection(type("C", (), {"close": lambda self: closed.append("older")})(), None)
+    channels._retired.append(((1, 2), older))            # still finishing a transfer
     with pytest.raises(sqlite3.OperationalError):
         channels.acquire(1, 2, {})
-    assert closed == [1] and not channels.keys()
+    assert closed == [1] and channels.keys() == [(1, 2)]
 
 
-def test_a_server_that_hangs_up_twice_refused_it(shared):
+def test_a_server_that_hangs_up_twice_refused_it(shared, monkeypatch):
     from services import logins
 
     _db, ids = shared
     mine(ids).save(ids["pam-ssh"], "ula", "wrong")
     profile, _access = opened(ids, "pam-ssh")
     hung_up = paramiko.AuthenticationException("Authentication failed: transport shut down or saw EOF")
+    now = [logins.time.monotonic()]
+    monkeypatch.setattr(logins.time, "monotonic", lambda: now[0])
     assert not logins.was_refused(profile, hung_up)
+    assert not logins.was_refused(profile, hung_up)      # another pane, same drop
+    now[0] += 60
+    logins.worked(profile)                               # it signed in: start over
+    assert not logins.was_refused(profile, hung_up)
+    now[0] += 60
     assert logins.was_refused(profile, hung_up)
     assert opened(ids, "pam-ssh")[1]["needs_login"]
+
+
+def test_a_drives_switches_count_as_a_change(monkeypatch):
+    from services import access
+
+    before = {"id": 1, "type": "rdp", "options": '{"drive_upload": true}'}
+    now = {**before}
+    monkeypatch.setattr(access, "resolve_site", lambda *_args: (now, {"files": True, "needs_login": True}))
+    assert access.no_longer(before, 1, files=True) == ""
+    now["options"] = '{"drive_upload": false}'
+    assert access.no_longer(before, 1, files=True) == access.SITE_CHANGED
+
+
+def test_a_closed_drive_is_closed(tmp_path):
+    from services.drive import DriveFiles
+
+    files = DriveFiles(str(tmp_path))
+    handle = files.open("/a", "wb")
+    files.close()
+    for use in (lambda: handle.write(b"x"), lambda: files.open("/b", "wb"),
+                lambda: files.listdir_attr("/"), lambda: files.remove("/a")):
+        with pytest.raises(IOError, match="closed"):
+            use()
+    handle.close()

@@ -267,11 +267,14 @@ class FTPFiles:
         self._home = "/"
         self._mlsd = True
         self.closed = False
+        self._ended = False     # by close(): never to be used again
+        self._data: Optional[socket.socket] = None
         self._dial()
 
     # -- connection ---------------------------------------------------------
 
     def _dial(self) -> None:
+        self.check_open()
         ftp = _FTPS(timeout=_TIMEOUT_SECONDS, encoding="utf-8", context=_tls_context())
         try:
             ftp.connect(self._host, self._port)
@@ -310,6 +313,9 @@ class FTPFiles:
         self._home = ftp.pwd() or "/"
         self._ftp = ftp
         self.closed = False
+        if self._ended:   # closed while it was dialling
+            self.close()
+            self.check_open()
 
     def _secure(self, ftp: _FTPS) -> None:
         """Upgrade to TLS if the server will, and hold it to the pin."""
@@ -383,8 +389,20 @@ class FTPFiles:
         # No QUIT: the pool calls this under its global lock, and a polite
         # goodbye to a server that has gone quiet would hold that lock for the
         # full timeout. Servers treat a dropped control connection as a logout.
-        self.closed = True
+        # A transfer has a connection of its own; without cutting that too it
+        # would run on after this person lost the site.
+        self.closed = self._ended = True
         self._drop()
+        data = self._data
+        if data is not None:
+            try:
+                data.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def check_open(self) -> None:
+        if self._ended:
+            raise IOError("This connection was closed")
 
     # -- the SFTPClient surface ----------------------------------------------
 
@@ -521,6 +539,9 @@ class FTPFiles:
         except BaseException:
             self._busy.release()
             raise
+        self._data = data
+        if self._ended:   # closed meanwhile
+            self.close()
         return _TransferHandle(self, data)
 
     def _finish_transfer(self, data: socket.socket, failed: bool, cut_short: bool = False) -> None:
@@ -540,6 +561,7 @@ class FTPFiles:
                     data = data.unwrap()
                 except (OSError, ValueError):
                     pass
+            self._data = None
             try:
                 data.close()
             except OSError:
@@ -580,9 +602,11 @@ class _TransferHandle:
                 chunks = []
                 while chunk := self._data.recv(256 * 1024):
                     chunks.append(chunk)
+                self._owner.check_open()
                 self._at_eof = True
                 return b"".join(chunks)
             chunk = self._data.recv(size)
+            self._owner.check_open()   # or a cut looks like the end of the file
             if not chunk and size:
                 self._at_eof = True
             return chunk
@@ -592,6 +616,7 @@ class _TransferHandle:
 
     def write(self, data: bytes) -> int:
         try:
+            self._owner.check_open()
             self._data.sendall(data)
         except OSError:
             self._failed = True

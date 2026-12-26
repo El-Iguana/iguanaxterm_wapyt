@@ -129,14 +129,17 @@ class _Transport:
 class _Handle:
     """A local file with the slice of paramiko's SFTPFile the transfers use."""
 
-    def __init__(self, raw, budget: Optional[int] = None) -> None:
+    def __init__(self, owner: "DriveFiles", raw, budget: Optional[int] = None) -> None:
+        self.owner = owner
         self.raw = raw
         self.budget = budget
 
     def read(self, size: int = -1) -> bytes:
+        self.owner.check_open()
         return self.raw.read(size)
 
     def write(self, data: bytes) -> int:
+        self.owner.check_open()
         if self.budget is not None:
             if len(data) > self.budget:
                 raise DriveFull(errno.ENOSPC, f"The drive is full (its cap is "
@@ -184,8 +187,14 @@ class DriveFiles:
     def close(self) -> None:
         self.closed = True
 
+    def check_open(self) -> None:
+        """Closed means the person lost the site, or it changed (#41)."""
+        if self.closed:
+            raise IOError("This connection was closed")
+
     # paths
     def _local(self, path: str) -> str:
+        self.check_open()
         relative = posixpath.normpath("/" + (path or "/").replace("\\", "/")).lstrip("/")
         local = os.path.realpath(os.path.join(self.base, *[p for p in relative.split("/") if p]))
         if local != self.base and not local.startswith(self.base + os.sep):
@@ -244,14 +253,14 @@ class DriveFiles:
             if not self.can_download:
                 raise PermissionError(errno.EACCES, "This site's drive doesn't let files "
                                                     "out to IguanaXterm", path)
-            return _Handle(open(local, "rb"))
+            return _Handle(self, open(local, "rb"))
         self._write_allowed(path)
         replaced = os.path.getsize(local) if os.path.isfile(local) else 0
         budget = max_bytes() - (used_bytes(self.base) - replaced)
         if budget <= 0:
             raise DriveFull(errno.ENOSPC, f"The drive is full (its cap is "
                                           f"{max_bytes() // (1024 * 1024)} MiB)")
-        return _Handle(open(local, "wb"), budget=budget)
+        return _Handle(self, open(local, "wb"), budget=budget)
 
 
 def has_files(session_type: Optional[str], options: Optional[dict]) -> bool:

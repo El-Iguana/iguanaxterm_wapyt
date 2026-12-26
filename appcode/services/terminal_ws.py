@@ -134,6 +134,7 @@ async def _relay_ssh(ws: WebSocket, profile: dict, access: dict) -> None:
 
     def _open() -> tuple[paramiko.SSHClient, paramiko.Channel]:
         client = ssh_helpers.connect(profile, on_learn_host_key=pin_host_key(profile["id"]))
+        logins.worked(profile)
         channel = client.invoke_shell(term="xterm-256color", width=80, height=24)
         # Blocking reads: this channel is consumed by a dedicated thread. The
         # dhxpyt rewrite set settimeout(0) here, which makes recv() raise

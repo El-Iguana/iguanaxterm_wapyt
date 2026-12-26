@@ -134,6 +134,7 @@ async def download(request: Request, session_id: int, path: str) -> StreamingRes
         conn = transfer_pool.acquire(user_id, int(session_id), profile)
         with conn.lock:
             attrs = conn.sftp.stat(path)
+            conn.last_used = time.monotonic()
         return conn, int(attrs.st_size or 0), attrs.st_mtime
 
     try:
@@ -172,6 +173,7 @@ async def download(request: Request, session_id: int, path: str) -> StreamingRes
 
     def _open():
         with conn.lock:
+            conn.last_used = time.monotonic()
             handle = open_at(conn.sftp, path, first)
             if hasattr(handle, "prefetch") and length:
                 handle.prefetch(size)

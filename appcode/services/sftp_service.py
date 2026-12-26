@@ -193,6 +193,10 @@ class SFTPService:
             current = queue.pop(0)
 
             def _listing(target: str = current) -> list:
+                # As it is now: the site or this person's login may have changed.
+                session, reason = resolve_files(int(session_id), self._user_id)
+                if session is None:
+                    raise PermissionError(reason)
                 conn = sftp_pool.acquire(self._user_id, int(session_id), session)
                 with conn.lock:
                     conn.last_used = time.monotonic()

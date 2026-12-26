@@ -139,7 +139,7 @@ def no_longer(profile: dict, user_id: int, files: bool = False) -> str:
     now, access = resolved
     # An RDP site's files are a folder here: no login is involved.
     if files and now["type"] == "rdp" == profile["type"]:
-        return ""
+        return SITE_CHANGED if now["options"] != profile["options"] else ""
     if access["needs_login"]:
         return LOGIN_NEEDED
     if any(now[field] != profile.get(field) for field in _CONNECTS_WITH):

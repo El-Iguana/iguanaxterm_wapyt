@@ -145,7 +145,12 @@ class SFTPPool:
                 if reason:   # taken away, or changed, while it was dialling
                     raise PermissionError(reason)
             except BaseException:   # unchecked is as bad as refused
-                self.close_for(user_id, session_id)
+                # Only this one: a transfer on a retired one may go on, and if
+                # access was taken away, whoever did that closes it.
+                with self._guard:
+                    if self._connections.get(key) is conn:
+                        del self._connections[key]
+                client.close()
                 raise
             return conn
 
@@ -222,13 +227,14 @@ class SFTPPool:
         self._close_when_idle(key, conn)
 
     def _close_when_idle(self, key: tuple[int, int], conn: "_PooledConnection") -> None:
-        # The first wait is also for a caller that has the connection but not
-        # its lock yet.
+        # Not right after it was last used either: a caller may have the
+        # connection but not its lock yet.
         def _check() -> None:
             with self._guard:
                 if (key, conn) not in self._retired:
                     return   # closed meanwhile
-                busy = conn.lock.locked() or conn.jobs
+                busy = (conn.lock.locked() or conn.jobs
+                        or time.monotonic() - conn.last_used < _DISCARD_GRACE_SECONDS)
                 if not busy:
                     self._retired.remove((key, conn))
             if busy:
@@ -302,7 +308,9 @@ def _dial(session: dict, session_id: int, user_id: int):
     login of this person's own (#43) says so, in words the page knows.
     """
     try:
-        return _dial_protocol(session, session_id, user_id)
+        client = _dial_protocol(session, session_id, user_id)
+        logins.worked(session)
+        return client
     except Exception as exc:
         if logins.was_refused(session, exc):
             raise PermissionError(LOGIN_REFUSED) from exc

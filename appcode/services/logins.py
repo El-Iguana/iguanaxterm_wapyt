@@ -50,6 +50,7 @@ _lock = threading.Lock()
 _unremembered: dict[tuple[int, int], dict] = {}
 _hangups: dict[str, float] = {}   # login stamp -> when a server last hung up on it
 _HANGUP_SECONDS = 600
+_SAME_HANGUP_SECONDS = 20   # longer than signing in can take (ssh.py's timeout)
 
 
 def _target(conn: sqlite3.Connection, site) -> str:
@@ -196,15 +197,20 @@ def was_refused(profile: dict, exc: BaseException) -> bool:
 def _hung_up_before(stamp: str) -> bool:
     """
     A server that hangs up while signing in: once can be the network, twice
-    with the same login is one that does so on a wrong password.
+    with the same login is one that does so on a wrong password. Two at the
+    same moment (two panes, say) are one hang-up.
     """
     now = time.monotonic()
     with _lock:
         for old in [old for old, when in _hangups.items() if now - when > _HANGUP_SECONDS]:
             del _hangups[old]
-        again = stamp in _hangups
-        _hangups[stamp] = now
-    return again
+        return now - _hangups.setdefault(stamp, now) > _SAME_HANGUP_SECONDS
+
+
+def worked(profile: dict) -> None:
+    """This login just signed in: an earlier hang-up was the network."""
+    with _lock:
+        _hangups.pop(profile.get("login_stamp") or "", None)
 
 
 def _own_gateway(profile: dict) -> bool:

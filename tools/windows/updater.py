@@ -17,6 +17,7 @@ The helper has the standard library only. Everything lives in ``updates`` and
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -31,6 +32,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 RELEASES = "https://github.com/El-Iguana/iguanaxterm_wapyt/releases"
+# What this updater can install: see release_manifest.UPDATER.
+UPDATER = 1
 KEEP = 3
 DATA_FILES = ("iguanaxterm.db", "secret.key", "session.key")
 IS_WINDOWS = sys.platform == "win32"
@@ -52,7 +55,7 @@ def _fetch(url: str, limit: int) -> bytes:
     try:
         with urllib.request.urlopen(url, timeout=30) as response:  # noqa: S310 - https, checked above
             data = response.read(limit + 1)
-    except OSError as exc:
+    except (OSError, http.client.HTTPException) as exc:
         raise UpdateError(f"Couldn't reach the download server ({exc}).") from None
     if len(data) > limit:
         raise UpdateError("The download is larger than it should be.")
@@ -81,7 +84,12 @@ def available(current: str) -> dict | None:
     release = manifest()
     from services import release_manifest
 
-    return release if release_manifest.newer(release["version"], current) else None
+    if not release_manifest.newer(release["version"], current):
+        return None
+    if release["updater"] > UPDATER:
+        raise UpdateError(f"IguanaXterm {release['version']} is out, but can't be installed from here. "
+                          f"Download its installer and run it over this one:\n\n{RELEASES}/latest")
+    return release
 
 
 def download(release: dict, folder: Path) -> Path:
@@ -114,7 +122,7 @@ def download(release: dict, folder: Path) -> Path:
         if not intact(part):
             raise UpdateError("The download is damaged or isn't ours. Nothing was changed.")
         part.replace(target)
-    except OSError as exc:
+    except (OSError, http.client.HTTPException) as exc:
         raise UpdateError(f"The download failed ({exc}). Nothing was changed.") from None
     finally:
         part.unlink(missing_ok=True)
@@ -136,6 +144,9 @@ def back_up(data: Path, version: str) -> Path:
         for name in DATA_FILES[1:]:
             if (data / name).is_file():
                 shutil.copy2(data / name, folder / name)
+    except UpdateError:
+        shutil.rmtree(folder, ignore_errors=True)   # or it would push out a good one
+        raise
     except (OSError, sqlite3.Error) as exc:
         shutil.rmtree(folder, ignore_errors=True)
         raise UpdateError(f"The backup failed ({exc}). Nothing was changed.") from None
@@ -181,7 +192,7 @@ def hand_over(plan: dict, wait_for: list[int]) -> None:
 # ── after: the helper ─────────────────────────────────────────────────────────
 
 
-def _wait_gone(pid: int, seconds: float) -> None:
+def _wait_gone(pid: int, seconds: float) -> bool:
     import ctypes
     from ctypes import wintypes
 
@@ -190,9 +201,11 @@ def _wait_gone(pid: int, seconds: float) -> None:
     kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     handle = kernel32.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
-    if handle:
-        kernel32.WaitForSingleObject(handle, int(seconds * 1000))
-        kernel32.CloseHandle(handle)
+    if not handle:
+        return True
+    ended = kernel32.WaitForSingleObject(handle, int(seconds * 1000)) == 0
+    kernel32.CloseHandle(handle)
+    return ended
 
 
 class Install:
@@ -210,15 +223,25 @@ class Install:
 
     def setup(self, installer: str) -> bool:
         log = self.data / "logs" / "setup.log"
-        code = subprocess.run(
+        process = subprocess.Popen(
             [installer, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER",
-             f"/DIR={self.app}", f"/LOG={log}"], timeout=SETUP_TIMEOUT).returncode
+             f"/DIR={self.app}", f"/LOG={log}"])
+        try:
+            code = process.wait(timeout=SETUP_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            # Setup works in a child of its own: end both before another one runs.
+            subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                           capture_output=True, creationflags=NO_WINDOW)
+            code = f"nothing in {SETUP_TIMEOUT} s, ended: {process.wait(timeout=30)}"
         print(f"{Path(installer).name} exited {code}")
         return code == 0
 
     def stop(self) -> None:
-        if self.launcher.exists():
+        """As well as it can: a half-done install may have no Python to ask with."""
+        try:
             self._launcher("--stop").wait(timeout=60)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            print(f"stopping: {exc}")
 
     def start(self) -> None:
         self.started = self._launcher("--after-update", exe="pythonw.exe")
@@ -285,27 +308,34 @@ def finish(plan: dict, install: Install) -> tuple[bool, str]:
     if attempt(update):
         return True, f"IguanaXterm is now version {new}."
 
+    print("going back")
+    install.stop()
+    # The data first: whatever happens to the program, the old one must never
+    # open a database the new one changed.
+    restored = attempt(lambda: restore(backup, data) or True)
+
     def go_back() -> bool:
-        install.stop()
-        if not install.setup(plan["old"]):
+        if not install.setup(plan["old"]) or not restored:
             return False
-        restore(backup, data)
         install.start()
         return install.answers(old)
 
-    print("going back")
     if attempt(go_back):
         return False, (f"IguanaXterm {new} didn't start on this computer, so version {old} is back, "
                        f"with your data as it was.\n\nThe log: {data / 'logs' / 'update.log'}")
+    first = ("Your data is as it was" if restored else
+             f"Your data is safe, but first copy the files in it to {data}, replacing those there") + f":\n{backup}"
     return False, (f"IguanaXterm {new} didn't start, and going back to {old} failed too.\n\n"
-                   f"Your data is safe in:\n{backup}\n\nTo repair it, run this installer:\n{plan['old']}")
+                   f"{first}\n\nThen run this installer:\n{plan['old']}")
 
 
 def main() -> int:
     plan = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
-    for pid in plan["wait_for"]:
-        _wait_gone(pid, 60)
-    updated, text = finish(plan, Install(Path(plan["app"]), Path(plan["data"])))
+    if all([_wait_gone(pid, 60) for pid in plan["wait_for"]]):
+        updated, text = finish(plan, Install(Path(plan["app"]), Path(plan["data"])))
+    else:
+        updated, text = False, ("IguanaXterm is still running, perhaps with a message waiting for an OK, "
+                                "so nothing was changed. Quit it and try again.")
     print(text)
     result = Path(plan["data"]) / "updates" / "result.json"
     result.write_text(json.dumps({"updated": updated, "message": text}), encoding="utf-8")

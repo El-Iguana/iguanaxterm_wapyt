@@ -332,7 +332,8 @@ def updates_enabled() -> bool:
     return IS_WINDOWS and not off and (HERE / "updater.py").exists()
 
 
-def open_connections(state: dict) -> int:
+def open_connections(state: dict) -> int | None:
+    """None when the server didn't say."""
     request = urllib.request.Request(
         f"http://{HOST}:{state['port']}/local/status",
         headers={"Host": f"{HOST}:{state['port']}", "X-IguanaXterm-Local": state.get("token", "")})
@@ -340,7 +341,7 @@ def open_connections(state: dict) -> int:
         with urllib.request.urlopen(request, timeout=5) as response:
             return int(json.loads(response.read())["connections"])
     except (OSError, ValueError, KeyError):
-        return 0
+        return None
 
 
 def update(assume_yes: bool = False, progress=print) -> bool:
@@ -358,8 +359,8 @@ def update(assume_yes: bool = False, progress=print) -> bool:
             return False
         running = read_state() or {}
         count = open_connections(running) if running else 0
-        closes = (f"{count} open connection{'s' if count != 1 else ''} will close."
-                  if count else "Nothing is connected right now.")
+        closes = {None: "Open connections will close.", 0: "Nothing is connected right now.",
+                  1: "1 open connection will close."}.get(count, f"{count} open connections will close.")
         if not assume_yes and not confirm(
                 f"IguanaXterm {release['version']} is out. This is {current}.\n\n"
                 f"Update now? {closes} IguanaXterm restarts by itself, which takes a minute or two.\n\n"

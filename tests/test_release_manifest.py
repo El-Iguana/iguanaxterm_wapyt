@@ -78,6 +78,8 @@ def test_newer():
 def test_the_script_can_install_what_is_released():
     script = (ROOT / "scripts/update.sh").read_text(encoding="utf-8")
     assert f"\nUPDATER={rm.UPDATER}\n" in script
+    windows = (ROOT / "tools/windows/updater.py").read_text(encoding="utf-8")
+    assert f"\nUPDATER = {rm.UPDATER}\n" in windows
 
 
 def test_it_stands_alone():

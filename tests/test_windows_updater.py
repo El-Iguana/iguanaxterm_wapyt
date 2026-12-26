@@ -189,9 +189,46 @@ def test_going_back_restores_the_data(updater, data, plan, trouble):
     assert people(data) == ["keeper"]
 
 
-def test_when_going_back_fails_it_says_where_everything_is(updater, data, plan):
+def test_when_going_back_fails_the_data_is_back_and_it_says_what_to_do(updater, data, plan):
     updated, text = updater.finish(plan, FakeInstall(data, works=(), setup_fails=("old",)))
     assert not updated and str(data / "backups") in text and "run this installer" in text
+    assert people(data) == ["keeper"]
+
+
+def test_when_the_data_cannot_go_back_the_old_version_is_not_started(updater, data, plan, monkeypatch):
+    monkeypatch.setattr(updater, "restore", lambda *_args: 1 / 0)
+    install = FakeInstall(data)
+    updated, text = updater.finish(plan, install)
+    assert not updated and install.steps[-1] == "setup old" and "first copy the files" in text
+
+
+def test_a_half_done_install_can_still_be_replaced(updater, tmp_path):
+    updater.Install(tmp_path / "gone", tmp_path).stop()   # no python.exe: says so, doesn't raise
+
+
+def test_a_damaged_database_leaves_no_backup(updater, data):
+    (data / "iguanaxterm.db").write_bytes(b"not a database, but long enough to look at" * 100)
+    with pytest.raises(updater.UpdateError):
+        updater.back_up(data, "2.8.0")
+    assert not list((data / "backups").iterdir())
+
+
+def test_a_release_that_needs_a_newer_updater_is_not_offered(updater, releases, monkeypatch):
+    releases("2.9.0")
+    monkeypatch.setattr(updater, "UPDATER", 0)
+    with pytest.raises(updater.UpdateError, match="run it over this one"):
+        updater.available("2.8.0")
+
+
+def test_a_reply_that_is_not_http_is_explained(updater, monkeypatch):
+    import http.client
+
+    def answers(*_args, **_kwargs):
+        raise http.client.BadStatusLine("<html>")
+
+    monkeypatch.setattr(updater.urllib.request, "urlopen", answers)
+    with pytest.raises(updater.UpdateError, match="Couldn't reach"):
+        updater.manifest()
 
 
 def test_no_backup_no_update(updater, data, plan, monkeypatch):

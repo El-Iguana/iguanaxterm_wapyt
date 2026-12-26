@@ -4,9 +4,10 @@
 # are run by hand against targets the tester supplies (tests/smoke/README.md).
 name: windows
 
+# On a v* tag, release.yml calls this and publishes the installer.
+
 on:
-  push:
-    tags: ["v*"]
+  workflow_call:
   pull_request:
     paths:
       - "tools/windows/**"
@@ -23,7 +24,7 @@ jobs:
   installer:
     runs-on: windows-latest
     permissions:
-      contents: write  # attaching setup.exe to a tag's release
+      contents: read
     timeout-minutes: 40
     defaults:
       run:
@@ -140,17 +141,3 @@ jobs:
           if (Test-Path "$app\python") { throw "python\ left behind" }
           # A silent uninstall keeps the data.
           if (-not (Test-Path "$env:LOCALAPPDATA\IguanaXterm\iguanaxterm.db")) { throw "data was removed" }
-
-      # Only after everything above passed: a v* tag gets a release with the
-      # installer attached (created if missing, the file replaced if present).
-      - name: Attach to the release
-        if: startsWith(github.ref, 'refs/tags/v')
-        working-directory: iguanaxterm_wapyt
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $tag = "${{ github.ref_name }}"
-          $setup = (Get-ChildItem dist/IguanaXterm-*-setup.exe | Select-Object -First 1).FullName
-          gh release view $tag 2>$null
-          if ($LASTEXITCODE -ne 0) { gh release create $tag --title "IguanaXterm $tag" --generate-notes }
-          gh release upload $tag $setup --clobber

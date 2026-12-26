@@ -230,7 +230,7 @@ troubleshooting. In short:
 git clone https://github.com/El-Iguana/iguanaxterm_wapyt.git
 cd iguanaxterm_wapyt
 cp .env.example .env              # set GANXTERM_ADMIN_PASS
-docker compose up -d --build      # or: podman compose up -d --build
+docker compose up -d              # or: podman compose up -d
 ```
 
 Then open <http://127.0.0.1:8765/iguanaxterm> — `127.0.0.1`, not `localhost`

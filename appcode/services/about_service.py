@@ -5,9 +5,13 @@ is re-executed on every call, so it cannot keep them).
 """
 from __future__ import annotations
 
+import os
+
 from pytincture.dataclass import backend_for_frontend, bff_policy
 
 from services.auth import current_user_id
+from services.db import current_role, get_db
+from services.roles import ADMIN
 
 
 @backend_for_frontend
@@ -22,7 +26,19 @@ class AboutService:
             return {"ok": False, "error": "Not authenticated"}
         from services.release_check import latest_release
 
-        return {"ok": True, **latest_release()}
+        result = {"ok": True, **latest_release()}
+        if result.get("newer") and os.environ.get("GANXTERM_INSTALL") == "container":
+            with get_db() as conn:
+                admin = current_role(conn, self._user_id) == ADMIN
+            if admin:
+                # Only told to Admins. The app never updates itself: that would
+                # need the engine's socket, which is control of the host (#101).
+                from services import live
+
+                connections, people = live.summary()
+                result["update"] = {"command": "scripts/update.sh",
+                                    "connections": connections, "people": people}
+        return result
 
     def rdp(self) -> dict:
         """Whether RDP desktops work here: "ready", "unreachable" or "off" (#55)."""

@@ -2,7 +2,8 @@
 # macOS. Full instructions: INSTALL.md.
 #
 #   cp .env.example .env        # then set GANXTERM_ADMIN_PASS
-#   docker compose up -d --build        (or: podman compose up -d --build)
+#   docker compose up -d                (or: podman compose up -d)
+#   docker compose up -d --build        # to build from this folder instead
 #   open http://127.0.0.1:8765/iguanaxterm
 #
 # Folders a browser cannot save itself (Firefox has no folder picker) are
@@ -24,7 +25,10 @@ services:
     build:
       context: .
       dockerfile: Containerfile
-    image: localhost/iguanaxterm:latest
+    # The released image. "up -d" downloads it if it isn't here; "up -d --build"
+    # builds this folder instead, under the same name. scripts/update.sh gives
+    # the name to a newer release.
+    image: ghcr.io/el-iguana/iguanaxterm_wapyt:latest
     # It identifies itself as IguanaXterm: container name, hostname, label.
     container_name: iguanaxterm
     hostname: iguanaxterm
@@ -63,7 +67,8 @@ services:
   guacd:
     # Pinned by version and digest; guacamole-common-js in
     # appcode/vendor/guacamole is the same version. Bump both together.
-    image: docker.io/guacamole/guacd:1.6.0@sha256:8974eaa9ba32f713daf311e7cc8cd7e4cdfba1edea39eed75524e78ef4b08f4f
+    # GANXTERM_GUACD_IMAGE is set by scripts/update.sh when a release pins another.
+    image: ${GANXTERM_GUACD_IMAGE:-docker.io/guacamole/guacd:1.6.0@sha256:8974eaa9ba32f713daf311e7cc8cd7e4cdfba1edea39eed75524e78ef4b08f4f}
     container_name: iguanaxterm-guacd
     hostname: guacd
     labels:

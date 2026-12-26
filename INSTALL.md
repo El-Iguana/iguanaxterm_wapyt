@@ -185,10 +185,11 @@ list is in [README.md](README.md#configuration).
 ## 4. Start it
 
 ```sh
-docker compose up -d --build
+docker compose up -d
 ```
 
-This builds the image and starts the container — named `iguanaxterm`, with
+This downloads the released image (`ghcr.io/el-iguana/iguanaxterm_wapyt`, for
+x86_64 and ARM) and starts the container — named `iguanaxterm`, with
 hostname `iguanaxterm` and the label `app=IguanaXterm` — in the background.
 From 2.4.0 a second container starts with it, `iguanaxterm-guacd`: Apache
 Guacamole's `guacd`, which does the work for RDP (Windows) desktops.
@@ -207,6 +208,10 @@ runs as the app's own user (`10001:999`), so either side can change what the
 other wrote, and it starts after the app, so the new volume takes the app
 image's owner instead of root. Without `GANXTERM_DRIVE_DIR` the option is
 hidden.
+To run the code in this folder instead of a release, build it:
+`docker compose up -d --build`. The same happens by itself if the image can't
+be downloaded.
+
 Watch it come up:
 
 ```sh
@@ -262,7 +267,7 @@ from the container. Then either:
    computer (IguanaXterm still listens on 127.0.0.1 only):
    ```sh
    docker compose down
-   docker compose -f compose.host-network.yaml up -d --build
+   docker compose -f compose.host-network.yaml up -d
    ```
    Use the same `-f compose.host-network.yaml` on later `ps`, `logs`, `down`
    and `exec` commands. (Linux only: on Windows and macOS, host networking
@@ -393,15 +398,58 @@ badge in the toolbar, and a link in **About**, which also shows the version
 you are running (`GANXTERM_UPDATE_CHECK=off` stops the check). Before 2.1.0,
 watch the repository's releases on GitHub (**Watch → Custom → Releases**).
 
+On Linux and macOS, with Docker or Podman, for anything started with compose:
+
+```sh
+git pull                    # the update script and compose files themselves
+scripts/update.sh           # --check only looks; --help lists the rest
+```
+
+It finds the compose files you started with and then:
+
+1. checks the release's signature and downloads the exact image it names;
+2. stops IguanaXterm and backs up its data (without folders saved on the
+   server) to `backups/updates`, checking that the backup can be read;
+3. starts the new version and waits until it answers. **If it doesn't, the old
+   version and the data as it was go back**, and the script says so and fails.
+
+Open terminals and desktops close; `scripts/update.sh --notice 10` tells
+everyone first and waits ten minutes (from a running 2.8.0 or later). The last
+three backups and images are kept. **Each backup holds `secret.key`, which
+opens every stored password**: only you can read them, so keep it that way.
+
+*If going back failed too*, the script prints the backup and the old image.
+Stop IguanaXterm, then:
+
+```sh
+docker tag OLD_IMAGE ghcr.io/el-iguana/iguanaxterm_wapyt:latest
+docker run --rm -i --user 0 --entrypoint sh -v iguanaxterm-data:/data OLD_IMAGE \
+  -c 'rm -f /data/iguanaxterm.db*; tar --numeric-owner -C /data -xpf -' < BACKUP.tar
+docker compose up -d --no-build
+```
+
+*To update by itself*, a systemd timer is in `scripts/systemd`. Every night it
+installs a release that has been out for three days, after a ten-minute notice.
+It is off until you enable it. Set the path to your clone in the `.service`
+file, then:
+
+```sh
+mkdir -p ~/.config/systemd/user && cp scripts/systemd/* ~/.config/systemd/user/
+systemctl --user enable --now iguanaxterm-update.timer
+loginctl enable-linger      # so it also runs while you are signed out
+```
+
+**On Windows** (Docker Desktop), or to build the new version yourself: back up
+the data volume (below), then
+
 ```sh
 git pull
-docker compose up -d --build
+docker compose pull iguanaxterm      # or: docker compose up -d --build
+docker compose up -d
 ```
 
 Use the same compose files you started with: `-f compose.host-network.yaml`,
-or `-f compose.yaml -f compose.downloads.yaml`, after `compose`. Updating an
-older install to 2.4.0 this way also creates and starts the guacd container
-for RDP; nothing else to do.
+or `-f compose.yaml -f compose.downloads.yaml`, after `compose`.
 
 - **Installed from a ZIP:** unzip the new version into a new folder, copy
   your `.env` into it, and run the same command there. The compose project,
@@ -467,7 +515,7 @@ their roles; `reset-password NAME --create` makes a new administrator, and
 ```sh
 docker compose down                 # removes the container, keeps your data
 docker compose down -v              # …and deletes the data volume — irreversible
-docker image rm localhost/iguanaxterm:latest
+docker image rm ghcr.io/el-iguana/iguanaxterm_wapyt:latest
 ```
 
 ---

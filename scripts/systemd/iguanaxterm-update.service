@@ -1,0 +1,10 @@
+# Updates IguanaXterm when a release has been out for three days. Off until you
+# enable the timer; INSTALL.md §7 says how. Change the path to your clone.
+[Unit]
+Description=Update IguanaXterm
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/iguanaxterm_wapyt/scripts/update.sh --yes --min-age 3 --notice 10

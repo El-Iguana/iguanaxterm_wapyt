@@ -1,0 +1,9 @@
+[Unit]
+Description=Look for an IguanaXterm update every night
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+RandomizedDelaySec=30min
+
+[Install]
+WantedBy=timers.target

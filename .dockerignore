@@ -10,3 +10,4 @@ secret.key
 session.key
 tests/
 .pytest_cache/
+backups/

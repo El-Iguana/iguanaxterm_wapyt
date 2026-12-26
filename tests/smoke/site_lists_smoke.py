@@ -259,11 +259,12 @@ with sync_playwright() as p:
     check("Shared · Lab servers" in ula_tree and "lab-box" in ula_tree
           and "secret-box" not in ula_tree, "ula's tree: Shared · Lab servers only",
           ula_tree.replace("\n", " | "))
-    # The sidebar's Manage group (Users, Site lists) is for Power Users and up.
+    # The sidebar's Manage group (Users, Site lists) is for Power Users
+    # and up; Notice, in the same group, is for Admins only (#104).
     manage = 'document.querySelectorAll(\'.ix-nav[data-ix-nav-group="manage"]:not([hidden])\').length'
-    check(ula.evaluate(manage) == 0 and admin.evaluate(manage) == 2,
-          "Manage (Users, Site lists) hidden for a User, shown for an Admin",
-          f"ula={ula.evaluate(manage)} admin={admin.evaluate(manage)}")
+    counts = {name: page.evaluate(manage) for name, page in (("ula", ula), ("pam", pam), ("admin", admin))}
+    check(counts == {"ula": 0, "pam": 2, "admin": 3},
+          "Manage: nothing for a User, two for a Power User, Notice too for an Admin", counts)
     items = menu_for(ula, "lab-box")
     check(items == ["Connect"], "ula's menu: Connect only (no files, no edit)", items)
     pane = open_terminal(ula, "lab-box")

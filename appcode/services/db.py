@@ -225,6 +225,15 @@ CREATE TABLE IF NOT EXISTS layouts (
     payload    TEXT    NOT NULL DEFAULT '',
     updated_at TEXT    NOT NULL DEFAULT (datetime('now'))
 );
+
+-- The one notice everyone sees (#104), or no row. `at` is a Unix time, 0 for
+-- none; `stamp` changes with every post (services/notice.py).
+CREATE TABLE IF NOT EXISTS notice (
+    id      INTEGER PRIMARY KEY CHECK (id = 1),
+    stamp   INTEGER NOT NULL,
+    message TEXT    NOT NULL DEFAULT '',
+    at      INTEGER NOT NULL DEFAULT 0
+);
 """
 
 

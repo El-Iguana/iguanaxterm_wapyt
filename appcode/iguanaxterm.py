@@ -68,6 +68,7 @@ from services.about import LICENSE as ABOUT_LICENSE, RELEASES_URL, REPO, REPO_UR
 from services.about_service import AboutService
 from services.downloads import DownloadService
 from services.layout_service import LayoutService
+from services.notice_service import NoticeService
 from services.paths import (
     RDP_COLOR_DEPTHS,
     RDP_EFFECTS,
@@ -141,11 +142,13 @@ _TOOLBAR_BUTTONS = (
 
 # The sidebar's lower half, below the session tree: (heading, [(key, label,
 # icon, tooltip)]). The keys are the old header-toolbar ids and go through the
-# same _on_toolbar dispatch. "manage" is hidden for Users (#35).
+# same _on_toolbar dispatch. "manage" is hidden for Users (#35), and its
+# "notice" for everyone but Admins (#104).
 _SIDEBAR_NAV = (
     ("manage", "Manage", (
         ("users", "Users", "mdi-account-group-outline", "Accounts and roles"),
         ("lists", "Site lists", "mdi-format-list-checks", "Share sites with people"),
+        ("notice", "Notice", "mdi-bullhorn-outline", "Tell everyone about a planned restart"),
     )),
     ("you", "You", (
         ("saved", "Saved files", "mdi-tray-arrow-down", "Folders saved on the server"),
@@ -350,11 +353,20 @@ class IguanaXterm(MainWindow):
         self._signed_in_at = 0.0
 
         def _done(lost) -> None:
+            if getattr(js.window, "IxNotice", None):
+                js.window.IxNotice.retry()   # refused while the login was expired
             if int(lost):
                 self._toast("Signed in. Your last action gave up waiting; please repeat it.",
                             kind="warning")
 
         self._signin_proxy = create_proxy(_done)
+
+    @staticmethod
+    def _load_notice() -> None:
+        """The Admin's notice (static/notice.js), once somebody is signed in."""
+        script = js.document.createElement("script")
+        script.src = f"/static/notice.js?v={VERSION}"
+        js.document.head.appendChild(script)
 
     async def _signed_in(self, max_age: float = 0) -> None:
         """
@@ -461,6 +473,16 @@ class IguanaXterm(MainWindow):
             workspace.getContainer() if hasattr(workspace, "getContainer") else workspace
         )
         workspace_el.innerHTML = (
+            '<div class="ix-workspace-column">'
+            # Filled in by static/notice.js (#104). Above the panes, not over
+            # them, so it never covers a prompt.
+            '<div class="ix-notice" id="ix-notice" role="status" hidden>'
+            '  <span class="mdi mdi-bullhorn-outline"></span>'
+            '  <span class="ix-notice-body"><b class="ix-notice-when"></b>'
+            '    <span class="ix-notice-text"></span></span>'
+            '  <button type="button" data-notice-hide title="Hide" aria-label="Hide this notice">'
+            '    <span class="mdi mdi-close"></span></button>'
+            '</div>'
             '<div class="ix-workspace">'
             '  <div class="ix-host" id="ix-tabs-host"></div>'
             '  <div class="ix-host" id="ix-grid-host" hidden>'
@@ -469,7 +491,7 @@ class IguanaXterm(MainWindow):
             # The home screen: shown by CSS alone whenever no pane is open
             # (no tab panel and no tile), so there is no state to keep in step.
             '  <div class="ix-home" id="ix-home"></div>'
-            "</div>"
+            "</div></div>"
         )
 
         self.tabs = TabWidget(
@@ -754,6 +776,9 @@ class IguanaXterm(MainWindow):
             self._toolbar.set_hidden(button, not can_manage)
         for element in js.document.querySelectorAll('[data-ix-nav-group="manage"]'):
             element.hidden = not can_manage
+        for element in js.document.querySelectorAll('[data-ix-nav="notice"]'):
+            element.hidden = role != "admin"
+        self._load_notice()
         self._render_home()
         if not can_manage:
             self.tree.set_empty_text(
@@ -1102,6 +1127,8 @@ class IguanaXterm(MainWindow):
             _spawn(self._admin_panel(), "admin panel")
         elif action == "lists":
             _spawn(self._lists_panel(), "site lists")
+        elif action == "notice":
+            _spawn(self._notice_dialog(), "notice")
         elif action == "password":
             self._password_dialog()
         elif action == "about":
@@ -3846,6 +3873,85 @@ class IguanaXterm(MainWindow):
         form.on_submit(lambda values: _spawn(_submit(values), "password change"))
         modal.show()
         form.focus_first()
+
+    async def _notice_dialog(self) -> None:
+        """Post, change or clear the notice everyone sees (#104). Admins only."""
+        state = await NoticeService().get_async()
+        if not state.get("ok"):
+            self._toast(state.get("error", "Could not load the notice."), kind="error")
+            return
+        notice = state.get("notice") or {}
+        count, people = int(state["connections"]), int(state["people"])
+        closes = (
+            f"A restart now would end {count} connection{'s' if count != 1 else ''} or transfer{'s' if count != 1 else ''} "
+            f"for {people} {'people' if people != 1 else 'person'}."
+            if count else "Nothing is open or transferring right now."
+        )
+
+        modal = ModalWindow(ModalConfig(dispose_on_close=True, title="Notice", width=480, height=400))
+        form = Form(
+            FormConfig(
+                submit_text="Update notice" if notice else "Post notice",
+                cancel_text="Clear notice" if notice else "Cancel",
+                fields=[
+                    FieldConfig(id="at", label="Restart at (optional)", type="datetime-local",
+                                value=self._local_datetime(notice.get("at")),
+                                help="Everyone sees it in their own time zone. The notice goes "
+                                     "away after the restart."),
+                    FieldConfig(id="message", label="Message", type="textarea", rows=3,
+                                max_length=300, value=notice.get("message", ""),
+                                placeholder="Updating to a new version, back in five minutes.",
+                                help=closes),
+                ],
+            ),
+            container=modal.body,
+        )
+
+        async def _submit(values: dict) -> None:
+            form.set_busy(True)
+            try:
+                at = values.get("at")
+                # Half filled in, it reads as empty, which would post no time.
+                picker = modal.body.querySelector('input[type="datetime-local"]')
+                if picker and picker.validity.badInput:
+                    form.set_errors({"at": "Give both a date and a time, or neither."})
+                    return
+                # The browser reads a time without an offset as local time.
+                seconds = int(js.Date.new(at).getTime() // 1000) if at else 0
+                result = await NoticeService().post_async(values.get("message") or "", seconds)
+                if not result.get("ok"):
+                    if result.get("errors"):
+                        form.set_errors(result["errors"])
+                    else:
+                        form.set_error(None, result.get("error", "Could not post the notice."))
+                    return
+                modal.close()
+                self._toast("Everyone signed in will see the notice.", kind="success")
+            finally:
+                form.set_busy(False)
+
+        async def _clear() -> None:
+            if notice:
+                result = await NoticeService().clear_async()
+                if not result.get("ok"):
+                    form.set_error(None, result.get("error", "Could not clear the notice."))
+                    return
+                self._toast("Notice cleared.", kind="success")
+            modal.close()
+
+        form.on_submit(lambda values: _spawn(_submit(values), "post notice"))
+        form.on_cancel(lambda _payload: _spawn(_clear(), "clear notice"))
+        modal.show()
+        form.focus_first()
+
+    @staticmethod
+    def _local_datetime(seconds) -> str | None:
+        """A Unix time as a datetime-local value, in this browser's time zone."""
+        if not seconds:
+            return None
+        at = js.Date.new(seconds * 1000)
+        return (f"{at.getFullYear():04d}-{at.getMonth() + 1:02d}-{at.getDate():02d}"
+                f"T{at.getHours():02d}:{at.getMinutes():02d}")
 
     async def _admin_panel(self) -> None:
         my_role = self._me.get("role")

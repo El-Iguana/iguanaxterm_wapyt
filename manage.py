@@ -10,6 +10,7 @@ IguanaXterm administration from the command line.
     python manage.py reset-password admin    # prompts for the new password
     python manage.py reset-password alice --create   # …or makes an admin
     python manage.py import-data backup.tgz  # a server's data into an empty install
+    python manage.py notice "Updating" --in 30   # everyone sees it; --clear removes it
 
 In a container (compose):
 
@@ -172,6 +173,37 @@ def reset_password(username: str, create: bool, from_stdin: bool) -> int:
     return 0
 
 
+def notice(message: str, minutes: int | None, remove: bool) -> int:
+    """
+    Show, post or clear the notice everyone sees. The time is given in minutes
+    from now: a container's clock is usually UTC, so "18:00" typed here would
+    not be the 18:00 people expect.
+    """
+    import time
+
+    from services import notice as notices
+    from services.db import init_db
+
+    init_db()
+    if remove:
+        print("Notice cleared." if notices.clear() else "There is no notice.")
+        return 0
+    if message or minutes is not None:
+        try:
+            notices.post(message, int(time.time()) + minutes * 60 if minutes is not None else 0)
+        except ValueError as exc:
+            print(exc, file=sys.stderr)
+            return 1
+    shown = notices.current()
+    if shown is None:
+        print("There is no notice.")
+        return 0
+    left = round((shown["at"] - time.time()) / 60)
+    timing = "" if not shown["at"] else f"restart in {left} min" if left > 0 else "restart due"
+    print("Notice: " + " - ".join(part for part in (timing, shown["message"]) if part))
+    return 0
+
+
 _IMPORT_FILES = ("iguanaxterm.db", "iguanaxterm.db-wal", "secret.key", "session.key")
 
 
@@ -294,7 +326,16 @@ def main(argv: list[str] | None = None) -> int:
     reset.add_argument("--password-stdin", action="store_true", help="read the password from stdin")
     import_cmd = commands.add_parser("import-data", help="copy a server's data into an empty install")
     import_cmd.add_argument("source", type=Path, help="a data folder, or a .tar/.tgz of the data volume")
+    notice_cmd = commands.add_parser("notice", help="show, post or clear the notice everyone sees")
+    notice_cmd.add_argument("message", nargs="?", default="")
+    notice_cmd.add_argument("--in", dest="minutes", type=int, metavar="MINUTES",
+                            help="say IguanaXterm restarts this many minutes from now")
+    notice_cmd.add_argument("--clear", action="store_true", help="take the notice down")
     args = parser.parse_args(argv)
+    if args.command == "notice":
+        if args.clear and (args.message or args.minutes is not None):
+            parser.error("--clear takes no message or time")
+        return notice(args.message, args.minutes, args.clear)
     if args.command == "import-data":
         return import_data(args.source)
     if args.command == "health":

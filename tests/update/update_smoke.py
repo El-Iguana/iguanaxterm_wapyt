@@ -296,11 +296,21 @@ def main() -> int:
                                        text=True, start_new_session=True,
                                        env={**os.environ, "IX_PULL_OPTIONS": pull_options})
 
+            output = []
+
             def said(words: str) -> bool:
-                return any(words in line for line in run.stdout)
+                for line in run.stdout:
+                    output.append(line)
+                    if words in line:
+                        return True
+                return False
 
             started = said("Starting IguanaXterm 9.0.9")
-            time.sleep(3)
+            # Once it runs: before that there is nothing to go back from.
+            for _ in range(120):
+                if "broken on purpose" in engine("logs", NAME, check=False):
+                    break
+                time.sleep(0.5)
             os.killpg(run.pid, signal.SIGINT)
             back = said("Going back")
             run.stdout.close()   # as when the terminal is gone: messages now fail
@@ -310,7 +320,7 @@ def main() -> int:
             code = run.wait(120)
             check("Ctrl-C goes back, and pressing it again doesn't stop that",
                   started and back and code != 0 and running() == "9.0.7" and users() == before,
-                  f"{started} {back} {code} {running()}\n{(work / 'errors').read_text()}")
+                  f"{started} {back} {code} {running()}\n{''.join(output)}{(work / 'errors').read_text()}")
             check("... and that version may be tried again, with nothing holding the lock",
                   not (backups / f"{NAME}.failed").exists()
                   and subprocess.run(["flock", "-n", str(project), "true"]).returncode == 0)

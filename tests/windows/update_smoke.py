@@ -206,17 +206,19 @@ def main() -> int:
         asked = launcher("--update", "--yes")
         for _ in range(1200):
             try:
-                if installed() == "9.0.2" and "backup" in record.read_text():
+                if "no such table" in marker():   # it has run, so setup is done
                     break
-            except (OSError, AttributeError):
-                pass   # setup is replacing it
-            time.sleep(0.1)
+            except OSError:
+                pass
+            time.sleep(0.05)
         python = str(APP / "python/python.exe")
-        alive = subprocess.run([python, "-c", "import iguanaxterm_launcher as l, updater; "
-                                "print(updater.helper_running(l.pending_update()))"], capture_output=True, text=True)
+        sys.path.insert(0, str(ROOT / "tools"))
+        import updater   # here, not with the Python that setup replaces
+
         pid = json.loads(record.read_text())["pid"]
+        alive = updater.helper_running({"pid": pid})
         subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True)
-        check("the helper is recognised while it runs", alive.stdout.strip() == "True",
+        check("the helper is recognised while it runs", alive and not updater.helper_running({"pid": os.getpid()}),
               f"{asked}\n{alive}")
         time.sleep(2)
         # What a failed start does, with a Yes in its dialog.

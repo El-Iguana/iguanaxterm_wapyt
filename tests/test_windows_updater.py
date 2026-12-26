@@ -180,9 +180,28 @@ def test_an_update(updater, data, plan):
     assert install.steps == ["setup new", "start new"] and people(data) == ["migrated"]
 
 
-@pytest.mark.parametrize("trouble", [{}, {"setup_fails": ("new",)}])
-def test_going_back_restores_the_data(updater, data, plan, trouble):
-    install = FakeInstall(data, **trouble)
+def test_a_version_that_was_never_opened_leaves_the_data_alone(updater, data, plan, monkeypatch):
+    monkeypatch.setattr(updater, "restore", lambda *_args: 1 / 0)   # a full disk, say
+    install = FakeInstall(data, setup_fails=("new",))
+    updated, text = updater.finish(plan, install)
+    assert not updated and "2.8.0 is back" in text and updater.is_over(updated, "2.8.0", plan)
+    assert install.steps == ["setup new", "stop", "setup old", "start old"] and people(data) == ["keeper"]
+
+
+def test_trying_again_makes_no_second_copy(updater, data, plan, monkeypatch):
+    plan["backup"] = str(updater.back_up(data, "2.8.0"))
+    real = updater.restore
+    monkeypatch.setattr(updater, "restore", lambda *_args: 1 / 0)
+    assert "couldn't be put back" in updater.undo(plan, FakeInstall(data))
+    assert not updater.is_over(False, "2.8.0", plan)
+    monkeypatch.setattr(updater, "restore", real)
+    again = json.loads(updater.pending_file(data).read_text())
+    assert "2.8.0 is back" in updater.undo(again, FakeInstall(data))
+    assert len(list((data / "backups").glob("replaced-*"))) == 1
+
+
+def test_going_back_restores_the_data(updater, data, plan):
+    install = FakeInstall(data)
     updated, text = updater.finish(plan, install)
     assert not updated and "2.8.0 is back" in text
     record = json.loads(updater.pending_file(data).read_text())   # for a start after a cut-off update
@@ -223,6 +242,9 @@ def test_an_empty_backup_never_replaces_anything(updater, data):
     (backup / "secret.key").write_text("")   # a power cut before it was on disk
     updater.restore(backup, data)
     assert (data / "secret.key").read_text() == "the key"
+    (data / "secret.key").write_text("")   # neither has one: say so
+    with pytest.raises(OSError, match="so is the one in use"):
+        updater.restore(backup, data)
     (backup / "iguanaxterm.db").write_bytes(b"")
     with pytest.raises(OSError, match="is empty"):
         updater.restore(backup, data)
@@ -272,6 +294,10 @@ def test_swapping_folders(updater, tmp_path, monkeypatch):
         assert install.setup("old") and desktop.version(prefix) == "1.0.0"
         # Ended between two renames: nothing is installed.
         prefix.rename(desktop.beside(prefix, "swap"))
+        assert install.setup("old") and desktop.version(prefix) == "1.0.0"
+        # Or the new one is in place already, and the old one still in "swap".
+        prefix.rename(desktop.beside(prefix, "swap"))
+        make(prefix, "2.0.0")
         assert install.setup("old") and desktop.version(prefix) == "1.0.0"
         for folder in list(tmp_path.iterdir()):
             desktop.shutil.rmtree(folder)

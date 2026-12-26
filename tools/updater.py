@@ -149,9 +149,13 @@ def keep_current(data: Path) -> Path:
     """The data as it is, readable or not, before an old backup replaces it."""
     folder = data / "backups" / f"replaced-{time.strftime('%Y%m%d-%H%M%S')}"
     folder.mkdir(parents=True, mode=0o700)
-    for name in (*DATA_FILES, "iguanaxterm.db-wal"):
-        if (data / name).is_file():
-            _copy(data / name, folder / name)
+    try:
+        for name in (*DATA_FILES, "iguanaxterm.db-wal"):
+            if (data / name).is_file():
+                _copy(data / name, folder / name)
+    except OSError:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
     return folder
 
 
@@ -296,8 +300,13 @@ def restore(backup: Path, data: Path) -> None:
     for name in DATA_FILES[1:]:
         # Updates don't change the keys, so mostly there is nothing to do; and
         # an empty one, from a power cut, must never replace a good one.
-        key = (backup / name).read_bytes() if (backup / name).is_file() else b""
-        if key and not ((data / name).is_file() and (data / name).read_bytes() == key):
+        if not (backup / name).is_file():
+            continue
+        key = (backup / name).read_bytes()
+        have = (data / name).read_bytes() if (data / name).is_file() else b""
+        if not key and not have:
+            raise OSError(f"{backup / name} is empty, and so is the one in use")
+        if key and key != have:
             _copy(backup / name, data / name)
     for attempt in range(20):
         try:
@@ -344,7 +353,7 @@ def pending_file(data: Path) -> Path:
     return data / "updates" / "pending.json"
 
 
-def note(plan: dict) -> None:
+def note(plan: dict, pid: int | None = None) -> None:
     """
     Put on record that this process is updating, and where the way back is. If
     it is cut off (a restart, say), the next start finds this and can still go
@@ -353,7 +362,7 @@ def note(plan: dict) -> None:
     file = pending_file(Path(plan["data"]))
     file.parent.mkdir(exist_ok=True)
     part = file.with_suffix(".part")
-    part.write_text(json.dumps({**plan, "pid": os.getpid()}), encoding="utf-8")
+    part.write_text(json.dumps({**plan, "pid": os.getpid() if pid is None else pid}), encoding="utf-8")
     part.replace(file)
 
 
@@ -379,6 +388,8 @@ def finish(plan: dict, install: Install) -> tuple[bool, str]:
     def update() -> bool:
         if not install.setup(plan["new"]):
             return False
+        plan["opened"] = True   # from here on it may have changed the data
+        note(plan)
         install.start()
         return install.answers(new)
 
@@ -392,16 +403,19 @@ def undo(plan: dict, install: Install) -> str:
     For an update that was cut off, perhaps long ago: people may have worked
     since, so what the backup replaces is kept.
     """
+    plan["opened"] = True   # by a start since then, if not by the helper
     try:
-        kept = keep_current(Path(plan["data"]))
+        if not Path(plan.get("kept") or "/nowhere").is_dir():   # or an earlier try made it
+            plan["kept"] = str(keep_current(Path(plan["data"])))
+            note(plan)
     except OSError as exc:
         return f"Your data couldn't be copied first ({exc}), so nothing was changed."
-    return f"{go_back(plan, install)}\n\nThe data that was replaced:\n{kept}"
+    return f"{go_back(plan, install)}\n\nThe data that was replaced:\n{plan['kept']}"
 
 
 def is_over(updated: bool, installed: str, plan: dict) -> bool:
     """Whether the record of the update, and its way back, may go."""
-    return updated or installed == plan["old_version"]
+    return updated or (installed == plan["old_version"] and plan.get("restored", True))
 
 
 def go_back(plan: dict, install: Install) -> str:
@@ -412,10 +426,11 @@ def go_back(plan: dict, install: Install) -> str:
     install.stop()
     # The data first: whatever happens to the program, the old one must never
     # open a database the new one changed.
-    restored = attempt(lambda: restore(backup, data) or True)
+    # When the new one never ran, the data is untouched and stays.
+    plan["restored"] = not plan.get("opened") or attempt(lambda: restore(backup, data) or True)
 
     repair = plan.get("repair") or f"run this installer:\n{plan['old']}"
-    if not restored:
+    if not plan["restored"]:
         # Then the old version may not run either. The record stays, so the next
         # start offers this again.
         return (f"IguanaXterm {new} didn't start, and your data couldn't be put back, so {old} wasn't either. "
@@ -453,6 +468,9 @@ def main() -> int:
     result.write_text(json.dumps({"updated": updated, "message": text}), encoding="utf-8")
     if is_over(updated, install.version(), plan):
         pending_file(Path(plan["data"])).unlink(missing_ok=True)
+    else:
+        # Done, though the message below keeps this process: a start may try again.
+        attempt(lambda: note(plan, pid=0))
     if not os.environ.get("GANXTERM_LAUNCHER_QUIET"):
         import ctypes
 

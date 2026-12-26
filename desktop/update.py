@@ -241,6 +241,10 @@ class Install:
             old = old_copy(self.prefix, self.plan["old_version"])
             if old is None:
                 return False
+            if old != self.previous:   # out of the way of exchange()'s own "swap"
+                shutil.rmtree(self.previous, ignore_errors=True)
+                old.rename(self.previous)
+                old = self.previous
             if self.prefix.exists():
                 exchange(self.prefix, old)
             else:
@@ -300,6 +304,8 @@ def helper(plan: dict) -> int:
     over = updater.is_over(updated, version(install.prefix), plan)
     if over:   # after the result: the app takes no record and no result for a helper that was ended
         updater.pending_file(Path(plan["data"])).unlink(missing_ok=True)
+    else:
+        updater.attempt(lambda: updater.note(plan, pid=0))   # done: a start may try again
     if install.app is None or install.app.poll() is not None:
         tell(text)
     if over:

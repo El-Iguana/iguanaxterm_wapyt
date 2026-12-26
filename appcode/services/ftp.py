@@ -65,6 +65,10 @@ class FTPUnavailable(Exception):
     """The server could not be reached or refused the login."""
 
 
+class FTPLoginRefused(FTPUnavailable):
+    """The server turned down the username or password."""
+
+
 # What a dropped control connection looks like. Deliberately not bare OSError:
 # FileNotFoundError and PermissionError are OSErrors too, and they are answers,
 # not a lost connection.
@@ -282,7 +286,7 @@ class FTPFiles:
                 ftp.prot_p()  # encrypt the data connections too
         except ftplib.error_perm as exc:
             ftp.close()
-            raise FTPUnavailable(f"FTP login refused: {exc}") from exc
+            raise FTPLoginRefused(f"FTP login refused: {exc}") from exc
         except BaseException:
             ftp.close()
             raise

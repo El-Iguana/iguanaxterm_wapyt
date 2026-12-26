@@ -200,6 +200,7 @@ body { background: var(--ix-bg); }
 .ix-reconnect-name { color: var(--ix-text); font-size: 15px; font-weight: 650; }
 .ix-reconnect-host { color: var(--ix-dim); font: 12px var(--ix-mono); }
 .ix-reconnect-note { max-width: 46ch; color: var(--ix-warn); font-size: 12.5px; line-height: 1.45; }
+.ix-login-intro { margin: 0 0 12px; font-size: 13px; line-height: 1.45; }
 .ix-reconnect-btn { display: inline-flex; align-items: center; gap: 6px; margin-top: 8px;
   padding: 6px 14px; border-radius: 7px; border: 1px solid var(--ix-accent);
   background: var(--ix-accent); color: #fff; cursor: pointer; font: inherit; font-size: 13px; }

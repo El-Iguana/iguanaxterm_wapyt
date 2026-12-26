@@ -79,14 +79,33 @@ def _allowed(conn, user_id: int, session_id: int, kind: str) -> bool:
     return access["files"] if kind in FILE_KINDS else True
 
 
+def close_shared(session_id: int, owner_id: int, reason: str) -> None:
+    """
+    Close everyone's connections to a site but its owner's: they were opened
+    with a login that is no longer theirs to use (#43).
+    """
+    with _lock:
+        entries = [(token, entry[3]) for token, entry in _entries.items()
+                   if entry[1] == int(session_id) and entry[0] != int(owner_id)]
+    for token, closer in entries:
+        unregister(token)
+        try:
+            closer(reason)
+        except Exception:
+            logger.exception("closing a shared connection failed")
+
+
 def recheck(reason: str = REVOKED) -> int:
     """
     Close every live connection whose person may no longer reach its site.
     Returns how many were closed (pooled connections included).
     """
+    from services import logins
     from services.db import get_db
     from services.pool import sftp_pool, transfer_pool
 
+    with get_db() as conn:
+        logins.prune(conn)
     with _lock:
         entries = list(_entries.items())
     pooled = [(pool, key) for pool in (sftp_pool, transfer_pool) for key in pool.keys()]

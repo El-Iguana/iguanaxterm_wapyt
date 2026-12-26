@@ -22,8 +22,10 @@ from typing import Callable, Optional
 import paramiko
 
 from services import ftp as ftp_helpers
+from services import logins
 from services import ssh as ssh_helpers
 from services.access import pin_host_key
+from services.paths import LOGIN_REFUSED
 
 
 # SFTP calls are blocking; they run here rather than on the event loop.
@@ -243,8 +245,19 @@ sftp_pool = SFTPPool()
 
 def _dial(session: dict, session_id: int, user_id: int):
     """
-    A connected client for the file browser, whatever the protocol.
+    A connected client for the file browser, whatever the protocol. A refused
+    login of this person's own (#43) says so, in words the page knows.
+    """
+    try:
+        return _dial_protocol(session, session_id, user_id)
+    except Exception as exc:
+        if logins.was_refused(session, exc):
+            raise PermissionError(LOGIN_REFUSED) from exc
+        raise
 
+
+def _dial_protocol(session: dict, session_id: int, user_id: int):
+    """
     An FTP connection answers the same calls as paramiko's (see ``ftp.py``),
     so nothing past this point needs to know which one it got.
     """

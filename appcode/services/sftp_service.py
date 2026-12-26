@@ -19,7 +19,7 @@ from services import ftp as ftp_helpers
 from services import ssh as ssh_helpers
 from services.auth import current_user_id
 from services.access import SHARED_HOST_KEY_CHANGED, resolve_files
-from services.paths import file_icon, format_mode, format_mtime, format_size, is_safe_name
+from services.paths import LOGIN_NEEDED, file_icon, format_mode, format_mtime, format_size, is_safe_name
 
 # The pools live in a plain module: this one is re-executed on every BFF call,
 # so anything defined here would be rebuilt per request. See pool.py.
@@ -178,9 +178,10 @@ class SFTPService:
         large directory looked frozen until it finished. Streaming lets the
         progress count move while the walk is still running.
         """
-        session = self._session(session_id)
+        session, reason = (resolve_files(int(session_id), self._user_id)
+                           if self._user_id else (None, "Session not found"))
         if session is None:
-            yield {"error": {"message": "Session not found"}}
+            yield {"error": {"message": reason}}
             return
 
         loop = asyncio.get_event_loop()
@@ -226,7 +227,10 @@ class SFTPService:
         Called when a pane first opens its Files tab, and balanced by
         ``disconnect`` when that pane closes.
         """
-        if self._session(session_id) is None:
+        # Someone who still has to log in (#43) may open the tab: the first
+        # listing says so, and the page asks.
+        profile, reason = resolve_files(int(session_id), self._user_id) if self._user_id else (None, "")
+        if profile is None and reason != LOGIN_NEEDED:
             return {"ok": False, "error": "Session not found"}
         holds = sftp_pool.retain(self._user_id, int(session_id))
         return {"ok": True, "holds": holds}

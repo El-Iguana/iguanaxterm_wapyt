@@ -353,6 +353,23 @@ def session_caps(session_type: str | None) -> dict:
     return SESSION_TYPES.get(session_type or "ssh", SESSION_TYPES["ssh"])
 
 
+# A shared site where each person logs in themselves (#43). The server says
+# these; the page asks for a login when it sees one.
+LOGIN_NEEDED = "This site needs your own login."
+LOGIN_REFUSED = "Your login for this site was refused."
+
+
+def own_login_fields(session_type: str) -> tuple:
+    """What a person's own login to a site of this type consists of."""
+    return {
+        "ssh": ("username", "password", "private_key", "passphrase"),
+        "sftp": ("username", "password", "private_key", "passphrase"),
+        "ftp": ("username", "password"),
+        "vnc": ("password",),
+        "rdp": ("username", "password"),
+    }.get(session_type or "ssh", ())
+
+
 def session_icon(session_type: str) -> str:
     """MDI class for a saved connection profile."""
     return {

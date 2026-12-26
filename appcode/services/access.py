@@ -12,6 +12,10 @@ The rule:
 - **Anyone else** may open it only through a site list that contains it and
   has them as a member. They get the file browser if any such list allows
   files.
+- **On a site where each person logs in themselves (#43)**, someone who comes
+  through a list gets their own login in the profile, never the owner's. Until
+  they have given one, ``access["needs_login"]`` is True and every credential
+  is empty.
 - Nobody else. **Admins get no implicit access** to other people's sites; they
   connect through lists like everyone else.
 
@@ -24,7 +28,9 @@ from __future__ import annotations
 import sqlite3
 from typing import Callable, Optional
 
+from services import logins
 from services.db import decrypt, get_db
+from services.paths import LOGIN_NEEDED
 
 OWNER = "owner"
 LIST = "list"
@@ -65,16 +71,26 @@ def resolve_site(session_id: int, user_id: int) -> Optional[tuple[dict, dict]]:
     The site's profile with its credentials decrypted, and the access, or None.
 
     Callers that move files must also check ``access["files"]``; the terminal
-    and the desktop don't.
+    and the desktop don't. All must check ``access["needs_login"]``.
     """
     with get_db() as conn:
         access = site_access(conn, session_id, user_id)
         if access is None:
             return None
         row = conn.execute("SELECT * FROM sessions WHERE id = ?", (int(session_id),)).fetchone()
-    if row is None:
-        return None
-    profile = dict(row)
+        if row is None:
+            return None
+        profile = dict(row)
+        access["needs_login"] = False
+        if access["via"] == LIST and logins.asks(row):
+            login = logins.current(conn, row, user_id)
+            access["needs_login"] = login is None
+            for field in ("username", *logins.SECRETS):
+                profile[field] = login[field] if login else ""
+            if login is None:
+                profile["gateway_password"] = ""
+            else:
+                profile["login_user"], profile["login_stamp"] = int(user_id), login["stamp"]
     for secret in ("password", "private_key", "passphrase", "gateway_password"):
         profile[secret] = decrypt(profile.get(secret) or "")
     return profile, access
@@ -93,6 +109,9 @@ def resolve_files(session_id: int, user_id: int) -> tuple[Optional[dict], str]:
     profile, access = resolved
     if not access["files"]:
         return None, "The file browser isn't available on this site"
+    # An RDP site's files are a folder here (#76): no login is involved.
+    if access["needs_login"] and profile["type"] != "rdp":
+        return None, LOGIN_NEEDED
     return profile, ""
 
 

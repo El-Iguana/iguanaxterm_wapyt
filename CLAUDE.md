@@ -44,6 +44,8 @@ appcode/                # pytincture modules_path
     session_service.py  #   BFF: connection profiles (own + shared, #39)
     user_service.py     #   BFF: accounts
     site_list_service.py #  BFF: site lists (#37)
+    login_service.py    #   BFF: my own login for a shared site (#43)
+    logins.py           #   where those are kept, and for how long
     access.py           #   resolve_site: the ONLY way to open a site (#38)
     live.py             #   live connections; recheck() revokes (#41)
     roles.py            #   admin / power / user
@@ -1075,6 +1077,33 @@ it** (RDP, #57/#60, is the next one).
   `TreeAction(requires=[...])` checks. Shared sites group under
   "Shared · <list>" (`shared_<list>` node ids). `_caps(session)` drops Files
   from a pane when the list withholds it.
+
+**Each person logs in themselves (#43)**: `sessions.own_login`, for every type
+with a login (`paths.own_login_fields`; not Telnet). People who come through a
+list then get *their own* login from `resolve_site`, and until they gave one
+`access["needs_login"]` with **every credential empty**, so a path that forgets
+to check can't fall back to the owner's. The owner keeps using the site's.
+
+- `services/logins.py` (plain module) keeps them: remembered ones in
+  `site_logins`, others in memory until sign-out, restart or 12 h unused.
+  Encrypted in both; only `access.py` decrypts. `login_service.py` is the BFF
+  and never returns a secret.
+- **A login is tied to its target** (type, host, port, tunnel's host, gateway).
+  An owner who repoints the site doesn't get people's passwords sent there;
+  they are asked again.
+- **Refused = kept, not used** (`was_refused`, per protocol; by `stamp`, so a
+  late refusal doesn't hit a newer login). Stops lockouts by the terminal's
+  auto-reconnect. A blank form tries the saved one again. A tunnel's SSH
+  refusal, or that of a gateway with its own login, is not the person's.
+- The page asks up front (`_have_login`) and when the server says
+  `LOGIN_NEEDED` / `LOGIN_REFUSED` (`_login_again`): those strings are the
+  protocol, shared through `paths.py`.
+- Losing the site or switching this off deletes the logins (`prune`, in
+  `live.recheck` and `SessionService.save`); switching it on closes what
+  others opened with the owner's login (`live.close_shared`).
+- An RDP server without NLA shows its own login screen for a wrong password,
+  so nothing is refused: that's what the "My login…" menu entry is for.
+- A gateway with its own login still uses the owner's gateway account.
 
 **Revocation (#41)** is `services/live.py`: terminals and desktops register
 `(user_id, session_id, kind, closer)` while open, server-saved folder jobs

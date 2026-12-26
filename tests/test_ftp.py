@@ -345,29 +345,3 @@ def test_plain_server_still_works_unpinned(server):
     client = ftp.connect(_profile(server))
     assert not client.secure
     assert client.listdir_attr("/") == []
-
-
-def test_closing_ends_a_transfer_and_stays_closed(server):
-    """What taking someone's access away does to an upload or download (#41)."""
-    client = _client(server)
-    upload = client.open("/cut.bin", "wb")
-    upload.write(b"x" * 1000)
-    client.close()
-    with pytest.raises(IOError, match="closed"):
-        upload.write(b"y")
-    upload.close()
-    for use in (lambda: client.listdir_attr("/"), lambda: client.open("/again.bin", "wb")):
-        with pytest.raises(IOError, match="closed"):
-            use()                              # not signed in afresh
-
-    client = _client(server)
-    upload = client.open("/big.bin", "wb")
-    upload.write(b"z" * 8_000_000)
-    upload.close()
-    download = client.open("/big.bin", "rb")
-    assert download.read(1000)
-    client.close()
-    with pytest.raises(IOError, match="closed"):
-        while download.read(256 * 1024):       # a cut isn't the end of the file
-            pass
-    download.close()

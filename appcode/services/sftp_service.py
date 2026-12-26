@@ -18,7 +18,7 @@ from pytincture.dataclass import backend_for_frontend, bff_policy, bff_stream
 from services import ftp as ftp_helpers
 from services import ssh as ssh_helpers
 from services.auth import current_user_id
-from services.access import SHARED_HOST_KEY_CHANGED, resolve_files
+from services.access import SHARED_HOST_KEY_CHANGED, SITE_CHANGED, resolve_files
 from services.paths import LOGIN_NEEDED, file_icon, format_mode, format_mtime, format_size, is_safe_name
 
 # The pools live in a plain module: this one is re-executed on every BFF call,
@@ -178,9 +178,9 @@ class SFTPService:
         large directory looked frozen until it finished. Streaming lets the
         progress count move while the walk is still running.
         """
-        session, reason = (resolve_files(int(session_id), self._user_id)
+        started, reason = (resolve_files(int(session_id), self._user_id)
                            if self._user_id else (None, "Session not found"))
-        if session is None:
+        if started is None:
             yield {"error": {"message": reason}}
             return
 
@@ -191,12 +191,18 @@ class SFTPService:
 
         while queue:
             current = queue.pop(0)
+            # As it is now: this person's login may have changed. A different
+            # machine, though, would make one folder out of two.
+            session, reason = resolve_files(int(session_id), self._user_id)
+            if session is not None and any(
+                    session[field] != started[field]
+                    for field in ("type", "host", "port", "via_session_id", "options")):
+                session, reason = None, SITE_CHANGED
+            if session is None:
+                yield {"error": {"message": reason}}
+                return
 
-            def _listing(target: str = current) -> list:
-                # As it is now: the site or this person's login may have changed.
-                session, reason = resolve_files(int(session_id), self._user_id)
-                if session is None:
-                    raise PermissionError(reason)
+            def _listing(target: str = current, session: dict = session) -> list:
                 conn = sftp_pool.acquire(self._user_id, int(session_id), session)
                 with conn.lock:
                     conn.last_used = time.monotonic()

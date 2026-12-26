@@ -26,6 +26,7 @@ call*).
 from __future__ import annotations
 
 import sqlite3
+import time
 from typing import Callable, Optional
 
 from services import logins
@@ -91,6 +92,7 @@ def resolve_site(session_id: int, user_id: int) -> Optional[tuple[dict, dict]]:
                 profile["gateway_password"] = ""
             else:
                 profile["login_user"], profile["login_stamp"] = int(user_id), login["stamp"]
+                profile["login_taken"] = time.monotonic()
     for secret in ("password", "private_key", "passphrase", "gateway_password"):
         profile[secret] = decrypt(profile.get(secret) or "")
     return profile, access

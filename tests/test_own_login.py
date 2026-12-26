@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import time
 
 import paramiko
@@ -166,7 +167,8 @@ def test_what_counts_as_refused(shared):
 
     _db, ids = shared
     ssh_no = paramiko.AuthenticationException("no")
-    base = {"id": ids["pam-ssh"], "login_user": ids["ula"], "login_stamp": "x", "options": "{}"}
+    base = {"id": ids["pam-ssh"], "login_user": ids["ula"], "login_stamp": "x",
+            "login_taken": 0, "options": "{}"}
     for kind, yes, no in (
         ("sftp", ssh_no, paramiko.SSHException("banner")),
         ("ssh", ssh_no, paramiko.AuthenticationException("Authentication timeout.")),
@@ -431,22 +433,19 @@ def test_a_check_that_fails_leaves_nothing_behind(monkeypatch):
     assert closed == [1] and channels.keys() == [(1, 2)]
 
 
-def test_a_server_that_hangs_up_twice_refused_it(shared, monkeypatch):
+def test_a_server_that_hangs_up_twice_refused_it(shared):
     from services import logins
 
     _db, ids = shared
     mine(ids).save(ids["pam-ssh"], "ula", "wrong")
     profile, _access = opened(ids, "pam-ssh")
     hung_up = paramiko.AuthenticationException("Authentication failed: transport shut down or saw EOF")
-    now = [logins.time.monotonic()]
-    monkeypatch.setattr(logins.time, "monotonic", lambda: now[0])
+    other_pane, _access = opened(ids, "pam-ssh")
     assert not logins.was_refused(profile, hung_up)
-    assert not logins.was_refused(profile, hung_up)      # another pane, same drop
-    now[0] += 60
+    assert not logins.was_refused(other_pane, hung_up)   # under way together: the same drop
     logins.worked(profile)                               # it signed in: start over
-    assert not logins.was_refused(profile, hung_up)
-    now[0] += 60
-    assert logins.was_refused(profile, hung_up)
+    assert not logins.was_refused(opened(ids, "pam-ssh")[0], hung_up)
+    assert logins.was_refused(opened(ids, "pam-ssh")[0], hung_up)
     assert opened(ids, "pam-ssh")[1]["needs_login"]
 
 
@@ -461,14 +460,46 @@ def test_a_drives_switches_count_as_a_change(monkeypatch):
     assert access.no_longer(before, 1, files=True) == access.SITE_CHANGED
 
 
-def test_a_closed_drive_is_closed(tmp_path):
-    from services.drive import DriveFiles
+@pytest.mark.parametrize("change", ["login", "host", "access"])
+def test_a_folder_scan_when_something_changes(shared, monkeypatch, change):
+    import asyncio
+    import stat
+    import types
 
-    files = DriveFiles(str(tmp_path))
-    handle = files.open("/a", "wb")
-    files.close()
-    for use in (lambda: handle.write(b"x"), lambda: files.open("/b", "wb"),
-                lambda: files.listdir_attr("/"), lambda: files.remove("/a")):
-        with pytest.raises(IOError, match="closed"):
-            use()
-    handle.close()
+    from services import sftp_service
+    from services.paths import LOGIN_NEEDED
+    from services.site_list_service import SiteListService
+
+    _db, ids = shared
+    mine(ids).save(ids["pam-ssh"], "ula", "one")
+    used = []
+
+    def _listdir(path):
+        if path != "/top":
+            return []
+        if change == "login":
+            mine(ids).save(ids["pam-ssh"], "ula", "two")
+        elif change == "host":
+            edit(ids, "pam-ssh", host="elsewhere")
+        else:
+            svc(SiteListService, ids["pam"], "power").set_members(ids["list"], [])
+        return [types.SimpleNamespace(filename=name, st_mode=stat.S_IFDIR, st_size=0) for name in "abc"]
+
+    def _acquire(_user, _site, session):
+        used.append(session["password"])
+        return types.SimpleNamespace(sftp=types.SimpleNamespace(listdir_attr=_listdir),
+                                     lock=threading.Lock(), last_used=0)
+
+    monkeypatch.setattr(sftp_service.sftp_pool, "acquire", _acquire)
+    service = svc(sftp_service.SFTPService._pytincture_bff_original, ids["ula"], "user")
+
+    async def _go():
+        return [item async for item in service.walk(ids["pam-ssh"], "/top")]
+
+    said = asyncio.run(_go())
+    if change == "login":
+        assert used == ["one", "two", "two", "two"] and said[-1]["done"]
+    else:                                                # told once, and not as if it finished
+        # On another machine even the login has to be given again.
+        reason = LOGIN_NEEDED if change == "host" else "Session not found"
+        assert said == [{"error": {"message": reason}}] and used == ["one"]

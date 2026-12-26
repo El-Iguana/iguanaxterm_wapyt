@@ -50,7 +50,6 @@ _lock = threading.Lock()
 _unremembered: dict[tuple[int, int], dict] = {}
 _hangups: dict[str, float] = {}   # login stamp -> when a server last hung up on it
 _HANGUP_SECONDS = 600
-_SAME_HANGUP_SECONDS = 20   # longer than signing in can take (ssh.py's timeout)
 
 
 def _target(conn: sqlite3.Connection, site) -> str:
@@ -180,7 +179,7 @@ def was_refused(profile: dict, exc: BaseException) -> bool:
         # Paramiko also raises it when the server stalls or hangs up meanwhile.
         refused = isinstance(exc, paramiko.AuthenticationException) and "timeout" not in str(exc)
         if refused and "transport shut down" in str(exc):
-            refused = _hung_up_before(profile["login_stamp"])
+            refused = _hung_up_before(profile)
     elif kind == "ftp":
         refused = isinstance(exc, FTPLoginRefused)
     elif kind == "vnc":
@@ -194,17 +193,17 @@ def was_refused(profile: dict, exc: BaseException) -> bool:
     return refused
 
 
-def _hung_up_before(stamp: str) -> bool:
+def _hung_up_before(profile: dict) -> bool:
     """
     A server that hangs up while signing in: once can be the network, twice
-    with the same login is one that does so on a wrong password. Two at the
-    same moment (two panes, say) are one hang-up.
+    with the same login is one that does so on a wrong password. Attempts that
+    were under way together (two panes, say) are one hang-up.
     """
-    now = time.monotonic()
+    now, stamp = time.monotonic(), profile["login_stamp"]
     with _lock:
         for old in [old for old, when in _hangups.items() if now - when > _HANGUP_SECONDS]:
             del _hangups[old]
-        return now - _hangups.setdefault(stamp, now) > _SAME_HANGUP_SECONDS
+        return profile["login_taken"] > _hangups.setdefault(stamp, now)
 
 
 def worked(profile: dict) -> None:

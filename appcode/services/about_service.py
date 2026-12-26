@@ -29,9 +29,12 @@ class AboutService:
         result = {"ok": True, **latest_release()}
         install = os.environ.get("GANXTERM_INSTALL")
         if result.get("newer") and install == "windows":
-            # The tray launcher updates (tools/windows/updater.py). The page only
+            # The tray launcher updates (tools/updater.py). The page only
             # points there: a web request must never start an installer.
             result["update"] = {"tray": True}
+        elif result.get("newer") and install == "linux":
+            # Likewise: desktop/main.js catches the link and asks in its own dialog.
+            result["update"] = {"app": True}
         elif result.get("newer") and install == "compose":
             with get_db() as conn:
                 admin = current_role(conn, self._user_id) == ADMIN

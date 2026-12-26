@@ -49,6 +49,17 @@ let quitting = false;
 let stopped = false;
 let guacd = null;  // { engine, name, child } while ours runs
 let guacdLog = "";
+let origin = "";  // of the server we started
+let updater = null;  // desktop/update.py while it runs
+let updating = false;
+let cutOff = false;  // an update was interrupted, and this is what it left
+// Lets this app, and nobody else, ask our server what quitting would close
+// (services/local_control.py).
+const LOCAL_TOKEN = crypto.randomBytes(32).toString("base64url");
+// Set by the updater's helper, which watches this file and does the talking if
+// we don't start: no error box may then wait for a click.
+let readyFile = process.env.IGUANAXTERM_READY || "";
+delete process.env.IGUANAXTERM_READY;
 
 // ── which server ─────────────────────────────────────────────────────────────
 
@@ -197,6 +208,8 @@ function startServer(port, data, extra) {
     // One person on their own computer: stay signed in for 30 days.
     GANXTERM_LOGIN_IDLE_HOURS: process.env.GANXTERM_LOGIN_IDLE_HOURS || LOCAL_LOGIN_HOURS,
     PYTHONUNBUFFERED: "1",
+    GANXTERM_INSTALL: updatable() ? "linux" : "",
+    GANXTERM_LOCAL_TOKEN: LOCAL_TOKEN,
     ...extra,
   };
   // As the launcher: the first account is admin / change_me, not one left in
@@ -216,6 +229,8 @@ function startServer(port, data, extra) {
     server = null;
     if (!quitting) {
       quitting = true;
+      if (readyFile) { console.error(serverLog.slice(-3000)); app.exit(1); return; }
+      if (cutOff) { undoUpdate(serverLog); return; }
       dialog.showErrorBox("IguanaXterm stopped",
         `The local IguanaXterm server exited (${signal || `code ${code}`}).\n\n${serverLog.slice(-3000)}`);
       app.quit();
@@ -246,13 +261,180 @@ function stopServer() {
 
 async function startLocal() {
   const data = dataDir();
+  cutOff = !readyFile && pendingUpdate() === "cut off";
   const firstRun = !fs.existsSync(path.join(data, "iguanaxterm.db"));
   const port = await freePort();
-  const origin = `http://${LOCAL_HOST}:${port}`;
+  origin = `http://${LOCAL_HOST}:${port}`;
   fs.mkdirSync(data, { recursive: true, mode: 0o700 });
   startServer(port, data, await startGuacd(data));
   await waitForServer(origin);
+  if (cutOff) {
+    cutOff = false;
+    runUpdater("settle").catch((error) => console.error(error));
+  }
   return { url: `${origin}${APP_PATH}`, firstRun };
+}
+
+// ── updating ─────────────────────────────────────────────────────────────────
+
+// An install (not a checkout) whose server we run, unless turned off along with
+// the check for new versions.
+function updatable() {
+  const off = ["off", "0", "false", "no"].includes((process.env.GANXTERM_UPDATE_CHECK || "").trim().toLowerCase());
+  return process.platform === "linux" && process.arch === "x64" && !off
+    && fs.existsSync(path.join(ROOT, ".iguanaxterm-install"));
+}
+
+function appVersion(root = ROOT) {
+  const about = fs.readFileSync(path.join(root, "appcode", "services", "about.py"), "utf8");
+  return about.match(/^VERSION = "(.+)"/m)[1];
+}
+
+// desktop/update.py's answer: one line of JSON, or a thrown Error.
+function runUpdater(...command) {
+  return runUpdaterOf(ROOT, ...command);
+}
+
+function runUpdaterOf(root, ...command) {
+  return new Promise((resolve, reject) => {
+    let output = "";
+    let errors = "";
+    updater = spawn(path.join(root, ".venv", "bin", "python"), [path.join(root, "desktop", "update.py"), ...command],
+      { env: { ...process.env, GANXTERM_DATA_DIR: dataDir(), IGUANAXTERM_PREFIX: ROOT }, stdio: ["ignore", "pipe", "pipe"] });
+    updater.stdout.on("data", (chunk) => { output += chunk; });
+    updater.stderr.on("data", (chunk) => { errors = (errors + chunk).slice(-2000); });
+    updater.on("error", reject);
+    updater.on("close", () => {
+      updater = null;
+      let answer = null;
+      try { answer = JSON.parse(output.trim().split("\n").pop()); } catch { /* it crashed */ }
+      if (answer && !answer.error) resolve(answer);
+      else reject(new Error(answer ? answer.error : errors || "The updater stopped."));
+    });
+  });
+}
+
+// null when the server didn't say.
+function openConnections() {
+  return new Promise((resolve) => {
+    const request = http.get(`${origin}/local/status`,
+      { timeout: 5000, headers: { "X-IguanaXterm-Local": LOCAL_TOKEN } }, (response) => {
+        let body = "";
+        response.on("data", (chunk) => { body += chunk; });
+        response.on("end", () => {
+          try { resolve(JSON.parse(body).connections ?? null); } catch { resolve(null); }
+        });
+      });
+    request.on("error", () => resolve(null));
+    request.on("timeout", () => { request.destroy(); resolve(null); });
+  });
+}
+
+// What data/updates/pending.json says: null, "running", or "cut off" when the
+// helper that wrote it is gone.
+function pendingUpdate() {
+  if (!updatable()) return null;
+  let pid;
+  try {
+    ({ pid } = JSON.parse(fs.readFileSync(path.join(dataDir(), "updates", "pending.json"), "utf8")));
+  } catch { return null; }
+  try {
+    if (fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").includes("update.py")) return "running";
+  } catch { /* no such process */ }
+  return "cut off";
+}
+
+// The new version doesn't start, and the helper that would have gone back is
+// gone too: start another.
+async function undoUpdate(why) {
+  quitting = true;
+  try {
+    await stopServer();
+    const { backup, old_version: old, new_version: now } = JSON.parse(
+      fs.readFileSync(path.join(dataDir(), "updates", "pending.json"), "utf8"));
+    const root = [".previous", ".next", ".swap"]
+      .map((what) => path.join(path.dirname(ROOT), `.${path.basename(ROOT)}${what}`))
+      .find((folder) => { try { return appVersion(folder) === old; } catch { return false; } });
+    if (!backup || !root) throw new Error("The server stopped while starting.");
+    const { response } = args.includes("--update-yes") ? { response: 0 } : await dialog.showMessageBox({
+      type: "warning",
+      title: "IguanaXterm",
+      message: `The update to ${now} was interrupted, and IguanaXterm doesn't start.`,
+      detail: `Go back to ${old}, with your data as it was on ${fs.statSync(backup).mtime.toLocaleString()}? `
+        + "Anything saved since then is replaced; a copy of it is kept.",
+      buttons: ["Go back", "Quit"],
+      defaultId: 1,
+      cancelId: 1,
+    });
+    if (response === 0) await runUpdaterOf(root, "go-back", String(process.pid), ...args);
+  } catch (error) {
+    dialog.showErrorBox("IguanaXterm could not start", `${error.message}\n\n${why.slice(-3000)}`);
+  }
+  app.quit();
+}
+
+// The page can only ask for this (a link in About); nothing happens without a
+// Yes in this dialog, which the page can't reach.
+async function offerUpdate() {
+  if (updating || !origin || !updatable()) return;
+  updating = true;
+  try {
+    const { version, current } = await runUpdater("check");
+    if (!version) {
+      dialog.showMessageBox(win, { type: "info", title: "IguanaXterm", message: `IguanaXterm ${current} is the latest version.` });
+      return;
+    }
+    const count = await openConnections();
+    const closes = count === null ? "Open connections will close."
+      : count === 0 ? "Nothing is connected right now."
+        : `${count} open connection${count === 1 ? "" : "s"} will close.`;
+    let choice = args.includes("--update-yes") ? 0 : 1;  // for scripts and tests
+    while (choice === 1) {
+      ({ response: choice } = await dialog.showMessageBox(win, {
+        type: "question",
+        title: "IguanaXterm",
+        message: `IguanaXterm ${version} is out. This is ${current}.`,
+        detail: `${closes} The download can take a few minutes; then IguanaXterm restarts by itself.\n\n`
+          + "If the new version doesn't start, this one comes back with your data.",
+        buttons: ["Update now", "What's new", "Later"],
+        defaultId: 2,
+        cancelId: 2,
+      }));
+      if (choice === 1) shell.openExternal(`https://github.com/El-Iguana/iguanaxterm_wapyt/releases/tag/v${version}`);
+    }
+    if (choice !== 0) return;
+    if (win) win.setProgressBar(2);  // busy, for an unknown time
+    if (win) win.setTitle(`IguanaXterm: downloading ${version}…`);
+    await runUpdater("prepare");
+    await runUpdater("hand-over", String(process.pid), ...args);
+    app.quit();
+  } catch (error) {
+    if (!quitting) dialog.showErrorBox("IguanaXterm wasn't updated", error.message);
+  } finally {
+    updating = false;
+    if (win && !quitting) { win.setProgressBar(-1); win.setTitle("IguanaXterm"); }
+  }
+}
+
+// Started by the helper: say that we are up, then show how the update went.
+async function reportReady() {
+  const file = readyFile;
+  readyFile = "";
+  fs.writeFileSync(`${file}.part`, JSON.stringify({ version: appVersion() }));
+  fs.renameSync(`${file}.part`, file);
+  const result = path.join(path.dirname(file), "result.json");
+  while (!quitting) {
+    const state = pendingUpdate();  // before looking for the result, which is written first
+    if (fs.existsSync(result)) {
+      const { updated, message } = JSON.parse(fs.readFileSync(result, "utf8"));
+      dialog.showMessageBox(win, { type: updated ? "info" : "warning", title: "IguanaXterm", message });
+      return;
+    }
+    // The helper was ended first. We are up, so the update worked: leave
+    // nothing that would offer to undo it at some later start.
+    if (state !== "running") { await runUpdater("settle"); return; }
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
 }
 
 // ── the window ───────────────────────────────────────────────────────────────
@@ -301,6 +483,7 @@ function createWindow(url, title) {
   // Links (About, release notes) open in the real browser; the window itself
   // never leaves IguanaXterm.
   win.webContents.setWindowOpenHandler(({ url: target }) => {
+    if (target.startsWith("iguanaxterm-app://update")) { offerUpdate(); return { action: "deny" }; }
     if (/^https?:\/\//.test(target) && !target.startsWith(origin)) shell.openExternal(target);
     return { action: "deny" };
   });
@@ -328,11 +511,24 @@ function createWindow(url, title) {
 
 // ── start ────────────────────────────────────────────────────────────────────
 
-if (!app.requestSingleInstanceLock()) {
-  app.quit();
-} else {
-  app.on("second-instance", () => {
-    if (win) {
+// The updater's helper starts us and takes our going away for a version that
+// doesn't work. Someone who opened IguanaXterm at that moment has the lock
+// until their copy has seen that an update is running, so wait for it.
+async function onlyInstance() {
+  for (let tries = readyFile ? 100 : 1; !app.requestSingleInstanceLock({ updater: Boolean(readyFile) }); tries--) {
+    if (tries <= 1) return false;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  }
+  return true;
+}
+
+onlyInstance().then((only) => {
+  if (!only) {
+    app.quit();
+    return;
+  }
+  app.on("second-instance", (_event, _argv, _folder, from) => {
+    if (win && !from?.updater) {
       if (win.isMinimized()) win.restore();
       win.focus();
     }
@@ -341,6 +537,14 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(async () => {
     Menu.setApplicationMenu(null);
     try {
+      if (!readyFile && pendingUpdate() === "running") {   // also when opening a server's address
+        const message = "IguanaXterm is being updated. It opens by itself when that is done.";
+        console.error(message);
+        app.releaseSingleInstanceLock();  // the new version is about to need it
+        await dialog.showMessageBox({ type: "info", title: "IguanaXterm", message });
+        app.quit();
+        return;
+      }
       const wanted = configuredUrl();
       if (wanted) {
         const { origin, host } = new URL(wanted);
@@ -361,6 +565,7 @@ if (!app.requestSingleInstanceLock()) {
       }
       const { url, firstRun } = await startLocal();
       createWindow(url, "IguanaXterm");
+      if (readyFile) reportReady().catch((error) => console.error(error));
       if (firstRun) {
         dialog.showMessageBox(win, {
           type: "info",
@@ -374,6 +579,8 @@ if (!app.requestSingleInstanceLock()) {
       if (quitting) return;  // already said why, or the user quit while it started
       console.error(`IguanaXterm could not start: ${error.stack || error}\n${serverLog.slice(-3000)}`);
       quitting = true;
+      if (readyFile) { await Promise.all([stopServer(), stopGuacd()]); app.exit(1); return; }
+      if (cutOff) { undoUpdate(serverLog); return; }
       dialog.showErrorBox("IguanaXterm could not start", `${error.message}\n\n${serverLog.slice(-3000)}`);
       app.quit();
     }
@@ -387,6 +594,7 @@ if (!app.requestSingleInstanceLock()) {
     event.preventDefault();
     if (quitting === "stopping") return;
     quitting = "stopping";
+    if (updater) updater.kill();
     Promise.all([stopServer(), stopGuacd()]).finally(() => { stopped = true; app.quit(); });
   });
-}
+});

@@ -28,7 +28,7 @@ PUBLIC_KEYS = (
 # What an updater must be able to do to install this release. Raise it, with
 # UPDATER in scripts/update.sh, when a release needs newer compose files or a
 # newer script: older ones then say so and stop. The
-# Windows updater (tools/windows/updater.py) has one too, and stops likewise.
+# Windows and Linux desktop updater (tools/updater.py) has one too.
 UPDATER = 1
 
 _VERSION = re.compile(r"\d{1,5}\.\d{1,5}\.\d{1,5}")

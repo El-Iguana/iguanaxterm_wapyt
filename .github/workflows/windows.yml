@@ -11,6 +11,7 @@ on:
   pull_request:
     paths:
       - "tools/windows/**"
+      - "tools/updater.py"
       - ".github/workflows/windows.yml"
       - "service.py"
       - "manage.py"

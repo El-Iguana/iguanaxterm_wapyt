@@ -3,7 +3,7 @@
 1. Bump the version (CLAUDE.md, "A release bumps the version in two places"),
    merge, then tag it: `git tag vX.Y.Z && git push origin vX.Y.Z`.
 2. `.github/workflows/release.yml` builds and tests the server image and the
-   Windows installer, pushes the image to `ghcr.io/el-iguana/iguanaxterm_wapyt`,
+   Windows installer and Linux desktop package, pushes the image to `ghcr.io/el-iguana/iguanaxterm_wapyt`,
    signs `release.json`, and only then publishes the release. If any part
    fails, nothing is published.
 

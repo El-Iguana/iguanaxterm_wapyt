@@ -44,8 +44,13 @@ def _windows_build():
     return module
 
 
-build = _windows_build()
-run = build.run
+# Not in a release's package, which has all of this built already.
+build = _windows_build() if (ROOT / "tools").is_dir() else None
+
+
+def run(cmd: list, **kwargs) -> subprocess.CompletedProcess:
+    print("  $ " + " ".join(str(part) for part in cmd), flush=True)
+    return subprocess.run([str(part) for part in cmd], check=True, **kwargs)
 
 
 def data_dir() -> Path:
@@ -113,7 +118,11 @@ def install_python(stage: Path, wapyt: Path, work: Path) -> None:
     # uv's own Python, not the system's or brew's, whose upgrades would break
     # this venv. Relocatable: the folder is renamed into place afterwards.
     run(["uv", "venv", "--quiet", "--managed-python", "--python", "3.13", "--relocatable", stage / ".venv"])
-    pip = ["uv", "pip", "install", "--quiet", "--python", stage / ".venv" / "bin" / "python"]
+    install_packages(stage / ".venv" / "bin" / "python", wapyt, work)
+
+
+def install_packages(python: Path, wapyt: Path, work: Path) -> None:
+    pip = ["uv", "pip", "install", "--quiet", "--python", python]
     run([*pip, "-r", build.locked_requirements(work)])
     run([*pip, "--no-deps", "-r", work / "pytincture.txt"])
     wheels = work / "server-wheels"
@@ -125,6 +134,7 @@ def install_app(stage: Path, wheel: Path) -> None:
     print("==> the app")
     for name in ("service.py", "manage.py", "LICENSE"):
         shutil.copy2(ROOT / name, stage / name)
+    shutil.copy2(ROOT / "tools" / "updater.py", stage / "updater.py")
     shutil.copytree(ROOT / "appcode", stage / "appcode", ignore=shutil.ignore_patterns(
         "__pycache__", "*.pyc", "wapyt-*.whl"))
     shutil.copy2(wheel, stage / "appcode" / wheel.name)
@@ -134,7 +144,7 @@ def install_electron(stage: Path) -> None:
     print("==> Electron")
     desktop = stage / "desktop"
     desktop.mkdir()
-    for name in ("main.js", "icon.png", "package.json", "package-lock.json"):
+    for name in ("main.js", "update.py", "icon.png", "package.json", "package-lock.json"):
         shutil.copy2(HERE / name, desktop / name)
     run(["npm", "ci", "--no-audit", "--no-fund", "--silent"], cwd=desktop)
     # Newer npm skips dependency install scripts unless allowed; Electron's

@@ -167,7 +167,7 @@ def copy_app(bundle: Path, wheel: Path) -> None:
         "__pycache__", "*.pyc", "wapyt-*.whl"))
     shutil.copy2(wheel, app / "appcode" / wheel.name)
     shutil.copy2(HERE / "launcher.py", app / "iguanaxterm_launcher.py")
-    shutil.copy2(HERE / "updater.py", app / "updater.py")
+    shutil.copy2(ROOT / "tools" / "updater.py", app / "updater.py")
     shutil.copy2(HERE / "iguanaxterm.ico", app / "iguanaxterm.ico")
     (bundle / "Reset IguanaXterm password.cmd").write_text(
         "@echo off\r\n"

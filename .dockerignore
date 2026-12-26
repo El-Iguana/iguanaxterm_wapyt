@@ -11,5 +11,5 @@ session.key
 tests/
 .pytest_cache/
 backups/
-.update.lock*
+.update.lock/
 .env.update

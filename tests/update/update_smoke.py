@@ -124,7 +124,7 @@ def main() -> int:
                 (folder / "release.json.sig").write_text(signature)
 
         def update(*args: str, prefix: str = "") -> tuple[int, str]:
-            command = ["bash", str(ROOT / "scripts/update.sh"), "--engine", ENGINE, "--name", NAME,
+            command = ["bash", str(ROOT / "scripts/update.sh"), "--name", NAME,   # which engine, it finds out
                        "--backups", str(backups), "--releases", releases, "--key", PUBLIC, "--timeout", "40", *args]
             if prefix:
                 command = ["bash", "-c", prefix + ' exec "$@"', "x", *command]
@@ -232,15 +232,13 @@ def main() -> int:
             check("a version that failed isn't tried again by itself",
                   code == 0 and "failed here before" in out and running() == "9.0.0", out)
 
-            lock = project / ".update.lock"
-            # A process that is an update.sh, as far as "ps" can tell.
-            other_run = subprocess.Popen(["bash", "-c", "sleep 60; :", "update.sh"])
-            lock.write_text(f"{other_run.pid}\n")
+            other_run = subprocess.Popen(["flock", str(project), "sleep", "60"])
+            time.sleep(0.5)
             make_release("9.0.6", guacd=other)
             code, out = update("--yes")
             check("two updates don't run at once", code != 0 and "another update" in out and running() == "9.0.0", out)
-            other_run.kill()
-            lock.write_text(f"{os.getpid()}\n")   # left by one that was killed, the number reused
+            subprocess.run(["pkill", "-P", str(other_run.pid)])
+            other_run.wait()
 
             code, out = update("--yes")
             check("an update goes through", code == 0 and running() == "9.0.6", out)
@@ -248,8 +246,8 @@ def main() -> int:
             env = (project / ".env").read_text()
             check("... with the guacd it pins, from the compose file",
                   guacd() == other.split("@")[-1] and "GANXTERM_GUACD_IMAGE" not in env, f"{guacd()}\n{env}")
-            check("... leaving the rest of .env, and no lock",
-                  "GANXTERM_ADMIN_PASS=test-password" in env and not lock.exists(), env)
+            check("... leaving the rest of .env",
+                  "GANXTERM_ADMIN_PASS=test-password" in env, env)
             compose("up", "-d")
             check("a plain compose up afterwards keeps it", running() == "9.0.6")
             tar = backups / saved()[-1]
@@ -263,7 +261,6 @@ def main() -> int:
             check("a .env that must change but can't is found out first",
                   code != 0 and "can't write" in out and running() == "9.0.6", out)
             (project / ".env").chmod(0o600)
-            lock.write_text("")   # as after a power cut
             mine = [f"{NAME}-9.0.0-2020010{day}-000000.tar" for day in (1, 2, 3)]
             for age, name in enumerate([*mine, "photos.tar", "other-9.0.0-20200101-000000.tar"], 1):
                 shutil.copy(tar, backups / name)
@@ -314,8 +311,9 @@ def main() -> int:
             check("Ctrl-C goes back, and pressing it again doesn't stop that",
                   started and back and code != 0 and running() == "9.0.7" and users() == before,
                   f"{started} {back} {code} {running()}\n{(work / 'errors').read_text()}")
-            check("... and that version may be tried again, with no lock left",
-                  not (backups / f"{NAME}.failed").exists() and not lock.exists())
+            check("... and that version may be tried again, with nothing holding the lock",
+                  not (backups / f"{NAME}.failed").exists()
+                  and subprocess.run(["flock", "-n", str(project), "true"]).returncode == 0)
         finally:
             cleanup()
             server.shutdown()

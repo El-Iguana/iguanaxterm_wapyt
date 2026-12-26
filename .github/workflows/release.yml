@@ -138,7 +138,7 @@ jobs:
           gh release upload "$TAG" out/* --clobber
           # A fix for an older version must not become the latest.
           released=$(gh release list --exclude-drafts --exclude-pre-releases --limit 200 --json tagName -q '.[].tagName')
-          newest() { printf '%s\n' "$released" "$TAG" | grep "^$1" | sort -V | tail -1; }
+          newest() { printf '%s\n' "$released" "$TAG" | awk -v p="$1" 'index($0, p) == 1' | sort -V | tail -1; }
           version=${TAG#v}
           tags=(-t "$IMAGE:$version")
           [ "$(newest "v${version%.*}.")" != "$TAG" ] || tags+=(-t "$IMAGE:${version%.*}")

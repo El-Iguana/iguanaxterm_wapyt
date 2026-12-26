@@ -14,4 +14,5 @@ vendor-wheels/
 appcode/wapyt-*.whl
 data/
 backups/
-.update.lock/
+.update.lock*
+.env.update

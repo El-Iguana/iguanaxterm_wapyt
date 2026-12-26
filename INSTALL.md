@@ -735,7 +735,8 @@ the `windows` GitHub Actions workflow). Windows 10 or 11, 64-bit.
 - Starting **IguanaXterm** runs the server in the background and opens
   `http://127.0.0.3:8765/iguanaxterm` in your default browser. If 8765 is
   taken, it uses the next free port. A tray icon offers **Open IguanaXterm**,
-  **Show downloads folder**, **Show log folder** and **Quit IguanaXterm**.
+  **Show downloads folder**, **Show log folder**, **Check for updates…** and
+  **Quit IguanaXterm**.
   Starting it again while it runs just opens the browser.
 - **Plain HTTP is safe here** because it listens on 127.0.0.3 only: nothing
   outside your computer can reach it. Use `127.0.0.3` exactly, not
@@ -762,6 +763,17 @@ Upgrading keeps it: run the new installer over the old one. To back it up,
 quit IguanaXterm from the tray and copy that folder. Keep `secret.key` with
 `iguanaxterm.db`; without it, the saved passwords cannot be decrypted.
 
+**Updating** (from 2.8.0): right-click the tray icon and choose **Check for
+updates…**. It says which version is out and how many connections will close,
+and does nothing until you choose Yes. Then it downloads the new installer,
+checks that it is signed by this project, quits, backs up your data, installs
+and starts again; reload the page. If the new version doesn't start, the old
+one is put back with your data as it was. The last three backups are in
+`%LOCALAPPDATA%\IguanaXterm\backups`, and `logs\update.log` says what
+happened. It never updates by itself. Setting the environment variable
+`GANXTERM_UPDATE_CHECK=off` removes the menu entry and the check for new
+versions. From an older version, run the new installer over the old one.
+
 **Uninstall** from Start menu → Uninstall IguanaXterm, or Settings → Apps. It
 asks whether to delete your data too; the default keeps it. Your downloaded
 files are never removed.
@@ -776,12 +788,14 @@ $x = "$env:LOCALAPPDATA\Programs\IguanaXterm"
 & "$x\python\python.exe" "$x\app\iguanaxterm_launcher.py" --status   # prints the URL if running
 & "$x\python\python.exe" "$x\app\iguanaxterm_launcher.py" --stop
 & "$x\python\python.exe" "$x\app\iguanaxterm_launcher.py" --check    # start, check the login page, stop
+& "$x\python\python.exe" "$x\app\iguanaxterm_launcher.py" --update --yes   # update without asking
 ```
 
 **Tested:** every build runs on a GitHub Actions Windows runner, which runs
 the unit tests on Windows, installs it silently, starts it, checks the login
 page, the script MIME types (xterm, noVNC) and the downloads folder, stops it
-and uninstalls it. The v2.0.0 installer was also installed and used by hand
+and uninstalls it. It also installs real updates, one of them broken, to check
+that going back works. The v2.0.0 installer was also installed and used by hand
 on **Windows 11** (2026-09-29), including the tray icon, the first-run
 message box and the Start-menu shortcuts.
 

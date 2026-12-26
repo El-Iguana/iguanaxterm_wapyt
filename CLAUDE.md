@@ -954,6 +954,14 @@ sign-in clobbered the other's. pytincture rc13's `cookie_namespace` fixes
 that at the source; drop the separate address once the namespace is switched
 on (see "Cookie names" above).
 
+- **Updating** (#102) is `tools/windows/updater.py`, started only from the tray
+  or `--update`, never by a web request; About just points at the tray. Setup
+  replaces the Python the launcher runs on, so a helper with its own copy of
+  Python (standard library only) does the installing, and reinstalls the
+  previous `setup.exe`, downloaded beforehand, if the new version doesn't
+  answer. `/local/status` (`services/local_control.py`) exists only when a
+  launcher passed `GANXTERM_LOCAL_TOKEN`. `tests/windows/update_smoke.py` does
+  it for real, in the workflow's `update` job.
 - **Contained file reads on Windows** (pytincture opened a *directory* with
   `os.open()`) were patched by `pytincture_compat.py` until pytincture#377;
   rc13 has the fix. `tests/test_pytincture_platform.py` simulates Windows'

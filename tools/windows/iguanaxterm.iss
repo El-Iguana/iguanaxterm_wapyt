@@ -39,7 +39,10 @@ OutputBaseFilename=IguanaXterm-{#AppVersion}-setup
 SetupIconFile={#IconFile}
 UninstallDisplayIcon={app}\app\iguanaxterm.ico
 UninstallDisplayName=IguanaXterm
-Compression=lzma2/max
+#ifndef Pack
+  #define Pack "lzma2/max"
+#endif
+Compression={#Pack}
 SolidCompression=yes
 WizardStyle=modern
 LicenseFile={#BundleDir}\app\LICENSE

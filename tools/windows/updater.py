@@ -1,0 +1,314 @@
+"""
+Updating the Windows install (#102). ``launcher.py`` calls this from the tray
+menu; a web request never can.
+
+1. :func:`available` fetches the latest release's signed ``release.json``.
+2. :func:`prepare` downloads that version's ``setup.exe`` *and the running
+   version's*, and checks both against signed manifests.
+3. :func:`hand_over` starts this file again, as a helper, with a copy of Python
+   outside the install folder: setup is about to replace the one we run in.
+4. The helper (:func:`finish`) waits for IguanaXterm to be gone, backs up the
+   data, runs setup and starts the new version. If that doesn't answer, it reinstalls the old version
+   and puts the backup back, since a newer version may have changed the database.
+
+The helper has the standard library only. Everything lives in ``updates`` and
+``backups`` in the data folder, which is private to this Windows account.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import time
+import urllib.request
+from contextlib import closing
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+RELEASES = "https://github.com/El-Iguana/iguanaxterm_wapyt/releases"
+KEEP = 3
+DATA_FILES = ("iguanaxterm.db", "secret.key", "session.key")
+IS_WINDOWS = sys.platform == "win32"
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+SETUP_TIMEOUT = 15 * 60
+START_TIMEOUT = 180
+
+
+class UpdateError(Exception):
+    """Why an update can't go on, in words for the person."""
+
+
+# ── before: in the launcher ──────────────────────────────────────────────────
+
+
+def _fetch(url: str, limit: int) -> bytes:
+    if not url.startswith(RELEASES):
+        raise UpdateError(f"Not one of our releases: {url}")
+    try:
+        with urllib.request.urlopen(url, timeout=30) as response:  # noqa: S310 - https, checked above
+            data = response.read(limit + 1)
+    except OSError as exc:
+        raise UpdateError(f"Couldn't reach the download server ({exc}).") from None
+    if len(data) > limit:
+        raise UpdateError("The download is larger than it should be.")
+    return data
+
+
+def manifest(version: str = "") -> dict:
+    """The signed manifest of ``version``, or of the latest release."""
+    sys.path.insert(0, str(HERE / "appcode"))
+    from services import release_manifest
+
+    where = f"{RELEASES}/download/v{version}" if version else f"{RELEASES}/latest/download"
+    data = _fetch(f"{where}/release.json", 1 << 20)
+    signature = _fetch(f"{where}/release.json.sig", 4096).decode("ascii", "replace")
+    try:
+        release = release_manifest.verify(data, signature)
+    except (release_manifest.Untrusted, ValueError) as exc:
+        raise UpdateError(f"That release can't be trusted: {exc}.") from None
+    if version and release["version"] != version:
+        raise UpdateError(f"Asked for {version}, but that is {release['version']}.")
+    return release
+
+
+def available(current: str) -> dict | None:
+    """The latest release's manifest when it is newer than ``current``."""
+    release = manifest()
+    from services import release_manifest
+
+    return release if release_manifest.newer(release["version"], current) else None
+
+
+def download(release: dict, folder: Path) -> Path:
+    """This release's setup.exe, whole and as signed. Reused if already here."""
+    name = f"IguanaXterm-{release['version']}-setup.exe"
+    entry = release["files"].get(name)
+    if entry is None:
+        raise UpdateError(f"IguanaXterm {release['version']} has no Windows installer.")
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / name
+
+    def intact(path: Path) -> bool:
+        if not path.is_file() or path.stat().st_size != entry["size"]:
+            return False
+        with open(path, "rb") as handle:
+            return hashlib.file_digest(handle, "sha256").hexdigest() == entry["sha256"]
+
+    if intact(target):
+        return target
+    part = target.with_suffix(".part")
+    url = f"{RELEASES}/download/v{release['version']}/{name}"
+    try:
+        with urllib.request.urlopen(url, timeout=60) as response, open(part, "wb") as out:  # noqa: S310
+            left = entry["size"]
+            while chunk := response.read(min(1 << 20, left + 1)):
+                left -= len(chunk)
+                if left < 0:
+                    break
+                out.write(chunk)
+        if not intact(part):
+            raise UpdateError("The download is damaged or isn't ours. Nothing was changed.")
+        part.replace(target)
+    except OSError as exc:
+        raise UpdateError(f"The download failed ({exc}). Nothing was changed.") from None
+    finally:
+        part.unlink(missing_ok=True)
+    return target
+
+
+def back_up(data: Path, version: str) -> Path:
+    """The database, whole even while in use, and the keys. Keeps the last few."""
+    root = data / "backups"
+    folder = root / f"{version}-{time.strftime('%Y%m%d-%H%M%S')}"
+    try:
+        folder.mkdir(parents=True, mode=0o700)
+        with closing(sqlite3.connect(data / "iguanaxterm.db")) as live, \
+                closing(sqlite3.connect(folder / "iguanaxterm.db")) as copy:
+            live.backup(copy)
+            copy.execute("PRAGMA journal_mode = DELETE")
+            if copy.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                raise UpdateError("The database is damaged, so it wasn't updated.")
+        for name in DATA_FILES[1:]:
+            if (data / name).is_file():
+                shutil.copy2(data / name, folder / name)
+    except (OSError, sqlite3.Error) as exc:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise UpdateError(f"The backup failed ({exc}). Nothing was changed.") from None
+    ours = sorted((p for p in root.iterdir() if re.fullmatch(r"\d+\.\d+\.\d+-\d{8}-\d{6}", p.name)),
+                  key=lambda p: p.name.split("-", 1)[1])
+    for old in ours[:-KEEP]:
+        shutil.rmtree(old, ignore_errors=True)
+    return folder
+
+
+def prepare(release: dict, current: str, data: Path) -> dict:
+    """Everything the helper needs, downloaded and checked while still running."""
+    updates = data / "updates"
+    new = download(release, updates)
+    # The way back, fetched first: afterwards may be too late.
+    old = download(manifest(current), updates)
+    for stale in updates.glob("*-setup.exe"):
+        if stale not in (new, old):
+            stale.unlink(missing_ok=True)
+    return {"new": str(new), "old": str(old), "new_version": release["version"], "old_version": current,
+            "app": str(HERE.parent), "data": str(data)}
+
+
+def hand_over(plan: dict, wait_for: list[int]) -> None:
+    """Start the helper. IguanaXterm must now quit; it waits for ``wait_for``."""
+    data = Path(plan["data"])
+    helper = data / "updates" / "helper"
+    shutil.rmtree(helper, ignore_errors=True)
+    # Python itself, without the packages: they are most of its size.
+    shutil.copytree(Path(sys.executable).parent, helper,
+                    ignore=lambda folder, names: ["Lib"] if Path(folder) == Path(sys.executable).parent else [])
+    shutil.copy2(__file__, helper / "updater.py")
+    (helper / "plan.json").write_text(json.dumps({**plan, "wait_for": wait_for}), encoding="utf-8")
+    with open(data / "logs" / "update.log", "w", encoding="utf-8") as log:
+        subprocess.Popen(
+            [str(helper / "python.exe"), str(helper / "updater.py"), str(helper / "plan.json")],
+            cwd=str(helper), stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+            env={**os.environ, "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1"},
+            creationflags=NO_WINDOW | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+        )
+
+
+# ── after: the helper ─────────────────────────────────────────────────────────
+
+
+def _wait_gone(pid: int, seconds: float) -> None:
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = kernel32.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+    if handle:
+        kernel32.WaitForSingleObject(handle, int(seconds * 1000))
+        kernel32.CloseHandle(handle)
+
+
+class Install:
+    """The installed copy, as the helper drives it. Tests replace it."""
+
+    def __init__(self, app: Path, data: Path) -> None:
+        self.app, self.data = app, data
+        self.launcher = app / "app" / "iguanaxterm_launcher.py"
+
+    def _launcher(self, *args: str, exe: str = "python.exe", wait: bool = True) -> int:
+        command = [str(self.app / "python" / exe), str(self.launcher), *args]
+        options = dict(cwd=str(self.app / "app"), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, creationflags=NO_WINDOW)
+        if wait:
+            return subprocess.run(command, timeout=60, **options).returncode
+        subprocess.Popen(command, **options)
+        return 0
+
+    def setup(self, installer: str) -> bool:
+        log = self.data / "logs" / "setup.log"
+        code = subprocess.run(
+            [installer, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER",
+             f"/DIR={self.app}", f"/LOG={log}"], timeout=SETUP_TIMEOUT).returncode
+        print(f"{Path(installer).name} exited {code}")
+        return code == 0
+
+    def stop(self) -> None:
+        if self.launcher.exists():
+            self._launcher("--stop")
+
+    def start(self) -> None:
+        self._launcher("--after-update", exe="pythonw.exe", wait=False)
+
+    def version(self) -> str:
+        text = (self.app / "app" / "appcode" / "services" / "about.py").read_text(encoding="utf-8")
+        return re.search(r'^VERSION = "(.+)"', text, re.M).group(1)
+
+    def answers(self, version: str) -> bool:
+        deadline = time.monotonic() + START_TIMEOUT
+        while time.monotonic() < deadline:
+            if self._launcher("--status") == 0:
+                return self.version() == version
+            time.sleep(1)
+        return False
+
+
+def restore(backup: Path, data: Path) -> None:
+    """Put a backup's database and keys back, the database last and at once."""
+    for name in DATA_FILES[1:]:
+        if (backup / name).is_file():
+            shutil.copy2(backup / name, data / name)
+    fresh = data / "iguanaxterm.db.restoring"
+    shutil.copy2(backup / "iguanaxterm.db", fresh)
+    for suffix in ("-wal", "-shm"):   # they belong to the one being replaced
+        (data / f"iguanaxterm.db{suffix}").unlink(missing_ok=True)
+    fresh.replace(data / "iguanaxterm.db")
+
+
+def finish(plan: dict, install: Install) -> tuple[bool, str]:
+    """Install, check, and go back if needed. ``(updated, what to say)``."""
+    new, old, data = plan["new_version"], plan["old_version"], Path(plan["data"])
+
+    def attempt(step) -> bool:
+        try:
+            return step()
+        except Exception as exc:  # noqa: BLE001 - whatever it is, go back
+            print(f"{type(exc).__name__}: {exc}")
+            return False
+
+    try:
+        # Only now is nothing writing: work done since the question is in it.
+        backup = back_up(data, old)
+    except UpdateError as exc:
+        install.start()
+        return False, f"IguanaXterm wasn't updated. {exc}"
+
+    def update() -> bool:
+        if not install.setup(plan["new"]):
+            return False
+        install.start()
+        return install.answers(new)
+
+    if attempt(update):
+        return True, f"IguanaXterm is now version {new}."
+
+    def go_back() -> bool:
+        install.stop()
+        if not install.setup(plan["old"]):
+            return False
+        restore(backup, data)
+        install.start()
+        return install.answers(old)
+
+    print("going back")
+    if attempt(go_back):
+        return False, (f"IguanaXterm {new} didn't start on this computer, so version {old} is back, "
+                       f"with your data as it was.\n\nThe log: {data / 'logs' / 'update.log'}")
+    return False, (f"IguanaXterm {new} didn't start, and going back to {old} failed too.\n\n"
+                   f"Your data is safe in:\n{backup}\n\nTo repair it, run this installer:\n{plan['old']}")
+
+
+def main() -> int:
+    plan = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+    for pid in plan["wait_for"]:
+        _wait_gone(pid, 60)
+    updated, text = finish(plan, Install(Path(plan["app"]), Path(plan["data"])))
+    print(text)
+    result = Path(plan["data"]) / "updates" / "result.json"
+    result.write_text(json.dumps({"updated": updated, "message": text}), encoding="utf-8")
+    if not os.environ.get("GANXTERM_LAUNCHER_QUIET"):
+        import ctypes
+
+        flags = 0x10000 | 0x40000 | (0x40 if updated else 0x30)   # as launcher.message
+        ctypes.windll.user32.MessageBoxW(None, text, "IguanaXterm", flags)
+    return 0 if updated else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

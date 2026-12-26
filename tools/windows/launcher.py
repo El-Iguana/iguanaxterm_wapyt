@@ -15,8 +15,9 @@ and points the Start-menu shortcut at it through ``pythonw.exe``. It:
   "the server" is this computer;
 * opens ``http://127.0.0.3:<port>/iguanaxterm`` in the default browser —
   never ``localhost``, which pytincture answers with 400;
-* sits in the tray (Open / Downloads / Log folder / Quit) until Quit or the
-  server dies.
+* sits in the tray (Open / Downloads / Log folder / Update / Quit) until Quit
+  or the server dies;
+* updates itself from there, when asked (``updater.py``; Windows only).
 
 Plain HTTP is fine because the address is a literal loopback IP: pytincture
 allows an authenticated app over HTTP there and nowhere else.
@@ -28,6 +29,7 @@ allows an authenticated app over HTTP there and nowhere else.
     iguanaxterm_launcher.py --status         exit 0 and print the URL if running
     iguanaxterm_launcher.py --check          start, verify the login page, stop
     iguanaxterm_launcher.py --reset-password reset an account's password
+    iguanaxterm_launcher.py --update [--yes] install a newer release (--yes: don't ask)
 
 Data (SQLite, keys, logs) lives in ``%LOCALAPPDATA%\\IguanaXterm`` on Windows,
 ``~/.local/share/iguanaxterm`` elsewhere, or ``GANXTERM_DATA_DIR``. It works the
@@ -38,6 +40,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
+import secrets
 import socket
 import subprocess
 import sys
@@ -106,6 +110,9 @@ def downloads_dir() -> Path:
 DATA = data_dir()
 STATE = DATA / "launcher.json"
 LOGS = DATA / "logs"
+# Lets this launcher, and nobody else, ask the server what quitting would close
+# (services/local_control.py).
+TOKEN = secrets.token_urlsafe(32)
 
 
 # ── messages ────────────────────────────────────────────────────────────────
@@ -123,6 +130,16 @@ def message(text: str, title: str = "IguanaXterm", error: bool = False) -> None:
     stream = sys.stderr if error else sys.stdout
     if stream is not None:
         print(text, file=stream, flush=True)
+
+
+def confirm(text: str, title: str = "IguanaXterm") -> bool:
+    """Yes or No, with No the default."""
+    if IS_WINDOWS and not os.environ.get("GANXTERM_LAUNCHER_QUIET"):
+        import ctypes
+
+        # MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2, and in front as message().
+        return ctypes.windll.user32.MessageBoxW(None, text, title, 0x4 | 0x20 | 0x100 | 0x10000 | 0x40000) == 6
+    return False
 
 
 # ── the running instance ────────────────────────────────────────────────────
@@ -153,8 +170,9 @@ def read_state() -> dict | None:
 
 
 def write_state(port: int, server_pid: int) -> None:
+    # The token is for --update, run beside the tray. The folder is private.
     STATE.write_text(
-        json.dumps({"port": port, "server_pid": server_pid, "launcher_pid": os.getpid()}),
+        json.dumps({"port": port, "server_pid": server_pid, "launcher_pid": os.getpid(), "token": TOKEN}),
         encoding="utf-8",
     )
 
@@ -223,6 +241,8 @@ def start_server(port: int) -> subprocess.Popen:
         "GANXTERM_CANONICAL_ORIGIN": f"http://{HOST}:{port}",
         "GANXTERM_ALLOWED_HOSTS": HOST,
         "GANXTERM_DOWNLOAD_DIR": str(downloads_dir()),
+        "GANXTERM_INSTALL": "windows",
+        "GANXTERM_LOCAL_TOKEN": TOKEN,
         "PYTHONUNBUFFERED": "1",
         # UTF-8 for open() and the log, whatever the Windows code page is.
         "PYTHONUTF8": "1",
@@ -299,6 +319,72 @@ def launch() -> tuple[subprocess.Popen, int] | None:
     return server, port
 
 
+# ── updating ────────────────────────────────────────────────────────────────
+
+def version() -> str:
+    text = (HERE / "appcode" / "services" / "about.py").read_text(encoding="utf-8")
+    return re.search(r'^VERSION = "(.+)"', text, re.M).group(1)
+
+
+def updates_enabled() -> bool:
+    """GANXTERM_UPDATE_CHECK=off turns this off along with the check itself."""
+    off = os.environ.get("GANXTERM_UPDATE_CHECK", "on").strip().lower() in ("off", "0", "false", "no")
+    return IS_WINDOWS and not off and (HERE / "updater.py").exists()
+
+
+def open_connections(state: dict) -> int:
+    request = urllib.request.Request(
+        f"http://{HOST}:{state['port']}/local/status",
+        headers={"Host": f"{HOST}:{state['port']}", "X-IguanaXterm-Local": state.get("token", "")})
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return int(json.loads(response.read())["connections"])
+    except (OSError, ValueError, KeyError):
+        return 0
+
+
+def update(assume_yes: bool = False, progress=print) -> bool:
+    """
+    Offer the latest release and, if wanted, hand over to the helper. True when
+    it has started: IguanaXterm must then quit, which it waits for.
+    """
+    import updater
+
+    current = version()
+    try:
+        release = updater.available(current)
+        if release is None:
+            message(f"IguanaXterm {current} is the latest version.")
+            return False
+        running = read_state() or {}
+        count = open_connections(running) if running else 0
+        closes = (f"{count} open connection{'s' if count != 1 else ''} will close."
+                  if count else "Nothing is connected right now.")
+        if not assume_yes and not confirm(
+                f"IguanaXterm {release['version']} is out. This is {current}.\n\n"
+                f"Update now? {closes} IguanaXterm restarts by itself, which takes a minute or two.\n\n"
+                "If the new version doesn't start, this one comes back with your data."):
+            return False
+        progress(f"Downloading IguanaXterm {release['version']}. It restarts when that is done.")
+        plan = updater.prepare(release, current, DATA)
+        updater.hand_over(plan, [pid for pid in {running.get("launcher_pid"), os.getpid()} if pid])
+        return True
+    except updater.UpdateError as exc:
+        message(str(exc), error=True)
+    except OSError as exc:
+        message(f"The update couldn't start ({exc}). Nothing was changed.", error=True)
+    return False
+
+
+def cmd_update(args) -> int:
+    if not updates_enabled():
+        message("Updating from here isn't available on this install.", error=True)
+        return 1
+    if not update(assume_yes=args.yes):
+        return 1
+    return cmd_stop(args)
+
+
 # ── the tray ────────────────────────────────────────────────────────────────
 
 def open_folder(path: Path) -> None:
@@ -328,6 +414,22 @@ def run_tray(server: subprocess.Popen, port: int) -> None:
         folder.mkdir(parents=True, exist_ok=True)
         open_folder(folder)
 
+    busy = threading.Lock()
+
+    def on_update(icon, _item=None) -> None:
+        def work() -> None:
+            if not busy.acquire(blocking=False):
+                return   # already asking or downloading
+            try:
+                if update(progress=lambda text: icon.notify(text, "IguanaXterm")):
+                    stop_server(server)
+                    icon.stop()
+            finally:
+                busy.release()
+
+        # Off the tray's own thread, so the menu keeps working meanwhile.
+        threading.Thread(target=work, daemon=True).start()
+
     def on_quit(icon, _item=None) -> None:
         stop_server(server)
         icon.stop()
@@ -339,6 +441,7 @@ def run_tray(server: subprocess.Popen, port: int) -> None:
             pystray.MenuItem("Open IguanaXterm", on_open, default=True),
             pystray.MenuItem("Show downloads folder", on_downloads),
             pystray.MenuItem("Show log folder", on_logs),
+            pystray.MenuItem("Check for updates…", on_update, visible=updates_enabled()),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Quit IguanaXterm", on_quit),
         ),
@@ -361,6 +464,24 @@ def run_foreground(server: subprocess.Popen) -> None:
 
 # ── commands ────────────────────────────────────────────────────────────────
 
+def cmd_after_update(args) -> int:
+    """
+    Started by the updater's helper, which watches and does the talking: the
+    page is still open in the browser, and a failure must not wait for a click.
+    """
+    if read_state():
+        return 0
+    quiet = os.environ.get("GANXTERM_LAUNCHER_QUIET")
+    os.environ["GANXTERM_LAUNCHER_QUIET"] = "1"
+    started = launch()
+    if quiet is None:
+        del os.environ["GANXTERM_LAUNCHER_QUIET"]
+    if started is None:
+        return 1
+    args.no_browser = True
+    return run(started, args)
+
+
 def cmd_start(args) -> int:
     running = read_state()
     if running:
@@ -368,8 +489,10 @@ def cmd_start(args) -> int:
             webbrowser.open(url(running["port"]))
         return 0
     started = launch()
-    if started is None:
-        return 1
+    return 1 if started is None else run(started, args)
+
+
+def run(started: tuple[subprocess.Popen, int], args) -> int:
     server, port = started
     try:
         if not args.no_browser:
@@ -452,9 +575,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-browser", action="store_true", help="do not open the browser")
     parser.add_argument("--no-tray", action="store_true", help="stay in the foreground")
     action = parser.add_mutually_exclusive_group()
-    for flag in ("stop", "status", "check", "reset-password"):
+    for flag in ("stop", "status", "check", "reset-password", "update", "after-update"):
         action.add_argument(f"--{flag}", action="store_true")
+    parser.add_argument("--yes", action="store_true", help="with --update: don't ask")
     args = parser.parse_args(argv)
+    if args.update:
+        return cmd_update(args)
+    if args.after_update:
+        return cmd_after_update(args)
     if args.stop:
         return cmd_stop(args)
     if args.status:

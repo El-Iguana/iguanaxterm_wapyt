@@ -832,9 +832,12 @@ class IguanaXterm(MainWindow):
                 f'<a href="{RELEASES_URL}" target="_blank" rel="noopener">See releases</a>')
 
     def _update_html(self, update: dict | None) -> str:
-        """For Admins of a compose install: how to update it, and what that ends."""
+        """How this install is updated: by an Admin on the host, or from the Windows tray."""
         if not update:
             return ""
+        if update.get("tray"):
+            return ('<div class="ix-about-how">To update, right-click the IguanaXterm icon by the clock '
+                    "and choose <b>Check for updates…</b></div>")
         return (f'<div class="ix-about-how">On a Linux or macOS host, run <code>{html.escape(update["command"])}</code>; '
                 "for Windows, see INSTALL.md, section 7. "
                 f"{html.escape(self._restart_closes(update))} "

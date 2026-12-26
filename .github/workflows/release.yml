@@ -24,8 +24,8 @@ on:
 permissions:
   contents: read
 
-# Actions by commit and packages by hash: this workflow holds the key every
-# updater trusts.
+# Actions by commit (also in windows.yml), and what the signing job installs by
+# hash: every updater trusts what this workflow signs.
 env:
   IMAGE: ghcr.io/el-iguana/iguanaxterm_wapyt
 
@@ -51,10 +51,14 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
           KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           version=$(sed -n 's/^VERSION = "\(.*\)"/\1/p' appcode/services/about.py)
           [ "$TAG" = "v$version" ] || { echo "tag $TAG, but about.py says $version"; exit 1; }
           [ -n "$KEY" ] || { echo "the RELEASE_SIGNING_KEY secret is missing"; exit 1; }
+          # Never replace what people already have. A draft is one to finish.
+          draft=$(gh release view "$TAG" --json isDraft -q .isDraft 2>/dev/null || true)
+          [ "$draft" != false ] || { echo "$TAG is already published; raise the version"; exit 1; }
 
   windows:
     needs: ready
@@ -126,9 +130,19 @@ jobs:
         run: |
           # A draft until the image tags have moved, so running this job again
           # after a failure finishes the work.
-          gh release view "$TAG" >/dev/null 2>&1 ||
-            gh release create "$TAG" --draft --verify-tag --title "IguanaXterm $TAG" --generate-notes
+          draft=$(gh release view "$TAG" --json isDraft -q .isDraft 2>/dev/null || true)
+          case "$draft" in
+            false) echo "$TAG is already published"; exit 1 ;;
+            "") gh release create "$TAG" --draft --verify-tag --title "IguanaXterm $TAG" --generate-notes ;;
+          esac
           gh release upload "$TAG" out/* --clobber
+          # A fix for an older version must not become the latest.
+          released=$(gh release list --exclude-drafts --exclude-pre-releases --limit 200 --json tagName -q '.[].tagName')
+          newest() { printf '%s\n' "$released" "$TAG" | grep "^$1" | sort -V | tail -1; }
           version=${TAG#v}
-          docker buildx imagetools create -t "$IMAGE:$version" -t "$IMAGE:${version%.*}" -t "$IMAGE:latest" "$IMAGE@$DIGEST"
-          gh release edit "$TAG" --draft=false --latest
+          tags=(-t "$IMAGE:$version")
+          [ "$(newest "v${version%.*}.")" != "$TAG" ] || tags+=(-t "$IMAGE:${version%.*}")
+          latest=false
+          if [ "$(newest v)" = "$TAG" ]; then latest=true; tags+=(-t "$IMAGE:latest"); fi
+          docker buildx imagetools create "${tags[@]}" "$IMAGE@$DIGEST"
+          gh release edit "$TAG" --draft=false --latest=$latest

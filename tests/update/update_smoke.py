@@ -41,9 +41,12 @@ PUBLIC = base64.b64encode(private.public_key().public_bytes(
     serialization.Encoding.Raw, serialization.PublicFormat.Raw)).decode()
 
 
+START = time.monotonic()
+
+
 def check(name: str, ok: bool, detail: str = "") -> None:
     results.append(ok)
-    print(("PASS " if ok else "FAIL ") + name + (f"\n{detail}" if detail and not ok else ""), flush=True)
+    print(f"{time.monotonic() - START:4.0f}s " + ("PASS " if ok else "FAIL ") + name + (f"\n{detail}" if detail and not ok else ""), flush=True)
 
 
 class Quiet(http.server.SimpleHTTPRequestHandler):
@@ -65,7 +68,7 @@ def free_port() -> int:
 
 
 # A version that changes the database, as a migration does, then never answers.
-BROKEN = ('CMD ["python", "-c", "import sqlite3,time; d=sqlite3.connect(\'/data/iguanaxterm.db\'); '
+BROKEN = ('CMD ["python", "-c", "import signal,sqlite3,time; signal.signal(15, lambda *_: exit()); d=sqlite3.connect(\'/data/iguanaxterm.db\'); '
           "d.execute('DROP TABLE users'); d.commit(); print('broken on purpose', flush=True); time.sleep(600)\"]")
 
 
@@ -231,11 +234,14 @@ def main() -> int:
 
             lock = project / ".update.lock"
             lock.mkdir()
-            (lock / "pid").write_text(str(os.getpid()))
+            # A process that is an update.sh, as far as "ps" can tell.
+            other_run = subprocess.Popen(["bash", "-c", "sleep 60; :", "update.sh"])
+            (lock / "pid").write_text(str(other_run.pid))
             make_release("9.0.6", guacd=other)
             code, out = update("--yes")
             check("two updates don't run at once", code != 0 and "another update" in out and running() == "9.0.0", out)
-            (lock / "pid").write_text("99999999")   # left by one that was killed: taken over
+            other_run.kill()
+            (lock / "pid").write_text(str(os.getpid()))   # left by one that was killed, the number reused
 
             code, out = update("--yes")
             check("an update goes through", code == 0 and running() == "9.0.6", out)
@@ -252,7 +258,13 @@ def main() -> int:
             check("the backup is private, has the key, not the saved folders",
                   tar.stat().st_mode & 0o077 == 0 and "secret.key" in listing and "downloads" not in listing, listing)
 
+            (project / ".env").chmod(0o400)
             make_release("9.0.7")
+            code, out = update("--yes")
+            check("a .env that must change but can't is found out first",
+                  code != 0 and "can't write" in out and running() == "9.0.6", out)
+            (project / ".env").chmod(0o600)
+            lock.mkdir()   # killed before it said who it was
             mine = [f"{NAME}-9.0.0-2020010{day}-000000.tar" for day in (1, 2, 3)]
             for age, name in enumerate([*mine, "photos.tar", "other-9.0.0-20200101-000000.tar"], 1):
                 shutil.copy(tar, backups / name)
@@ -276,31 +288,35 @@ def main() -> int:
 
             # Ctrl-C while the new version isn't answering, and again while the
             # old one is being put back: both go to the whole process group.
+            # .env has nothing to change here, so it may be read-only.
+            env_file = project / ".env"
+            env_file.write_text("".join(line for line in env_file.read_text().splitlines(True) if "GUACD" not in line))
+            env_file.chmod(0o400)
             make_release("9.0.9", BROKEN)
             command = ["bash", str(ROOT / "scripts/update.sh"), "--engine", ENGINE, "--name", NAME, "--yes",
                        "--backups", str(backups), "--releases", releases, "--key", PUBLIC, "--timeout", "60"]
-            log = open(work / "interrupted", "w+")
-            run = subprocess.Popen(command, stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True,
-                                   env={**os.environ, "IX_PULL_OPTIONS": pull_options})
+            with open(work / "errors", "w") as errors:
+                run = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors, stdin=subprocess.DEVNULL,
+                                       text=True, start_new_session=True,
+                                       env={**os.environ, "IX_PULL_OPTIONS": pull_options})
 
             def said(words: str) -> bool:
-                for _ in range(300):
-                    if words in (work / "interrupted").read_text():
-                        return True
-                    time.sleep(0.1)
-                return False
+                return any(words in line for line in run.stdout)
 
             started = said("Starting IguanaXterm 9.0.9")
             time.sleep(3)
             os.killpg(run.pid, signal.SIGINT)
             back = said("Going back")
+            run.stdout.close()   # as when the terminal is gone: messages now fail
             for _ in range(4):
                 time.sleep(0.4)
                 os.killpg(run.pid, signal.SIGINT)
             code = run.wait(120)
             check("Ctrl-C goes back, and pressing it again doesn't stop that",
                   started and back and code != 0 and running() == "9.0.7" and users() == before,
-                  (work / "interrupted").read_text())
+                  f"{started} {back} {code} {running()}\n{(work / 'errors').read_text()}")
+            check("... and that version may be tried again, with no lock left",
+                  not (backups / f"{NAME}.failed").exists() and not lock.exists())
         finally:
             cleanup()
             server.shutdown()

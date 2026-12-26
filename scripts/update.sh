@@ -105,17 +105,20 @@ later() {
 WORK="$(mktemp -d)"
 STAGE=before
 LOCK=''
+BROKEN=no
 finish() {
   status=$?
   trap - EXIT
-  # From here a second Ctrl-C must not get in the way: ignored here, and, with
-  # job control, not even delivered to what putting things back runs.
-  trap '' INT TERM
+  # Nothing may stop this halfway: not a step that fails, a closed terminal, or
+  # a second Ctrl-C. That is ignored here and, with job control, not even
+  # delivered to what putting things back runs.
+  set +e
+  trap '' INT TERM HUP PIPE
   set -m
   case "$STAGE" in
     stopped) say "Nothing was changed; starting IguanaXterm $CURRENT again"
-             "$ENGINE" start "$NAME" >/dev/null </dev/null & wait $! || true ;;
-    swapped) roll_back </dev/null & wait $! || true; [ "$status" -ne 0 ] || status=1 ;;
+             "$ENGINE" start "$NAME" >/dev/null </dev/null & wait $! ;;
+    swapped) roll_back </dev/null & wait $!; [ "$status" -ne 0 ] || status=1 ;;
   esac
   rm -rf "$WORK"
   [ -z "$LOCK" ] || rm -rf "$LOCK"
@@ -124,6 +127,7 @@ finish() {
 trap finish EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 if [ -n "$VERSION" ]; then WHERE="$RELEASES/download/v$VERSION"; else WHERE="$RELEASES/latest/download"; fi
 for file in release.json release.json.sig; do
@@ -185,12 +189,17 @@ IMAGE="$(compose config --images "$SERVICE" 2>/dev/null | head -1)"
 case "$IMAGE" in *@*) die "the compose file pins IguanaXterm by digest ($IMAGE); give it a tag instead" ;; esac
 
 # One update at a time: a timer's may be waiting out its notice.
-LOCK="$FOLDER/.update.lock"
-if ! mkdir "$LOCK" 2>/dev/null; then
-  if kill -0 "$(cat "$LOCK/pid" 2>/dev/null || echo 0)" 2>/dev/null; then
-    LOCK=''; die "another update is running"
-  fi
+DIR="$FOLDER/.update.lock"
+if [ -d "$DIR" ]; then
+  # By what the process is, whoever runs it: a number alone may have been reused.
+  OWNER="$(cat "$DIR/pid" 2>/dev/null || true)"
+  case "$(ps -p "${OWNER:-0}" -o args= 2>/dev/null || true)" in
+    *update.sh*) die "another update is running (process $OWNER)" ;;
+  esac
+  rm -rf "$DIR"   # left by one that was killed
 fi
+mkdir "$DIR" || die "can't write to $FOLDER, or another update has just started"
+LOCK="$DIR"
 echo $$ > "$LOCK/pid"
 
 # guacd: what the compose file itself names (empty: this install has none), and
@@ -200,15 +209,28 @@ OLD_GUACD="$("$ENGINE" ps -a --filter "label=com.docker.compose.project=$PROJECT
   --filter label=com.docker.compose.service=guacd --format '{{.Names}}' | head -1)"
 [ -z "$OLD_GUACD" ] || OLD_GUACD="$("$ENGINE" container inspect --format '{{.Config.Image}}' "$OLD_GUACD")"
 ENV_FILE="$FOLDER/.env"
-# Have compose use guacd $1: by its own pin when that is the same, or else
-# through .env.
-use_guacd() {
-  [ -n "$GUACD" ] || return 0
-  [ -f "$ENV_FILE" ] || : > "$ENV_FILE"
-  { grep -v '^GANXTERM_GUACD_IMAGE=' "$ENV_FILE" || true
-    [ "${GUACD##*@}" = "${1##*@}" ] || echo "GANXTERM_GUACD_IMAGE=$1"; } > "$WORK/env"
-  cat "$WORK/env" > "$ENV_FILE"   # into the same file, keeping its owner and mode
+[ ! -L "$ENV_FILE" ] || ENV_FILE="$(readlink -f "$ENV_FILE")"
+[ -f "$ENV_FILE" ] && cp "$ENV_FILE" "$WORK/env" || : > "$WORK/env"
+# .env for guacd $1: nothing when the compose file's own pin is the same.
+env_for() {
+  if [ -z "$GUACD" ]; then cat "$WORK/env"; return; fi
+  grep -v '^GANXTERM_GUACD_IMAGE=' "$WORK/env" || true
+  [ "${GUACD##*@}" = "${1##*@}" ] || echo "GANXTERM_GUACD_IMAGE=$1"
 }
+env_for "$NEW_GUACD" > "$WORK/env.new"
+env_for "${OLD_GUACD:-$GUACD}" > "$WORK/env.old"
+same_env() { if [ -f "$ENV_FILE" ]; then cmp -s "$1" "$ENV_FILE"; else [ ! -s "$1" ]; fi; }
+# Whole or not at all, and not even touched when nothing changes.
+put_env() {
+  same_env "$1" && return 0
+  { [ ! -f "$ENV_FILE" ] || cp -p "$ENV_FILE" "$ENV_FILE.update"; } \
+    && cat "$1" > "$ENV_FILE.update" && mv -f "$ENV_FILE.update" "$ENV_FILE" && return 0
+  rm -f "$ENV_FILE.update"; return 1
+}
+for file in env.new env.old; do
+  same_env "$WORK/$file" || { [ -w "$(dirname "$ENV_FILE")" ] && { [ ! -f "$ENV_FILE" ] || [ -w "$ENV_FILE" ]; }; } \
+    || die "can't write $ENV_FILE, which has to name another guacd; nothing was changed"
+done
 
 if [ "$YES" = no ]; then
   [ -t 0 ] || die "add --yes to update without being asked"
@@ -247,7 +269,7 @@ STAGE=stopped
 "$ENGINE" stop -t 20 "$NAME" >/dev/null
 # Not downloads/: people's saved folders can be huge, and no update touches them.
 if ! tool --user 0 --entrypoint tar -v "$DATA:/data:ro" "$OLD_IMAGE" \
-    --numeric-owner --exclude=./downloads -C /data -cf - . </dev/null > "$BACKUP" \
+    --numeric-owner --exclude=./downloads --exclude=./.restore -C /data -cf - . </dev/null > "$BACKUP" \
   || ! tool --entrypoint python "$OLD_IMAGE" -c '
 import sqlite3, sys, tarfile, tempfile
 with tempfile.TemporaryDirectory() as work, tarfile.open(fileobj=sys.stdin.buffer, mode="r|") as backup:
@@ -293,23 +315,42 @@ prune() {
 }
 
 roll_back() {
-  echo "$LATEST" > "$FAILED"
+  # Not when it was only interrupted: a timer should then try again.
+  [ "$BROKEN" = no ] || echo "$LATEST" > "$FAILED"
   say "Going back to IguanaXterm $CURRENT"
   "$ENGINE" logs --tail 20 "$NAME" 2>&1 | sed 's/^/    /' || true
   "$ENGINE" stop -t 20 "$NAME" >/dev/null 2>&1 || true
   # Unpacked beside the database first, so it is only removed once its
   # replacement is there in full.
-  if tool --user 0 --entrypoint sh -v "$DATA:/data" "$OLD_IMAGE" -ec '
-      cd /data; rm -rf .restore; mkdir .restore
-      tar --numeric-owner -C .restore -xpf -
-      test -s .restore/iguanaxterm.db
-      rm -f iguanaxterm.db iguanaxterm.db-wal iguanaxterm.db-shm
-      for file in iguanaxterm.db-wal secret.key session.key iguanaxterm.db; do
-        if [ -e ".restore/$file" ]; then mv -f ".restore/$file" "$file"; fi
-      done
-      rm -rf .restore' < "$BACKUP" \
+  if tool --user 0 --entrypoint python -v "$DATA:/data" "$OLD_IMAGE" -c '
+import os, shutil, sys, tarfile
+os.chdir("/data")
+names = ["iguanaxterm.db-wal", "secret.key", "session.key", "iguanaxterm.db"]
+shutil.rmtree(".restore", ignore_errors=True)
+os.mkdir(".restore", 0o700)
+try:
+    with tarfile.open(fileobj=sys.stdin.buffer, mode="r|") as backup:
+        for member in backup:
+            name = member.name.removeprefix("./")
+            if member.isfile() and name in names:
+                with open(f".restore/{name}", "wb") as out:
+                    shutil.copyfileobj(backup.extractfile(member), out)
+                    os.fchown(out.fileno(), member.uid, member.gid)
+                    os.fchmod(out.fileno(), member.mode)
+                    out.flush()
+                    os.fsync(out.fileno())
+    assert os.path.getsize(".restore/iguanaxterm.db")
+    for old in ("iguanaxterm.db", "iguanaxterm.db-wal", "iguanaxterm.db-shm"):
+        if os.path.exists(old):
+            os.remove(old)
+    for name in names:
+        if os.path.exists(f".restore/{name}"):
+            os.replace(f".restore/{name}", name)
+finally:
+    shutil.rmtree(".restore", ignore_errors=True)
+' < "$BACKUP" \
     && "$ENGINE" tag "$OLD_IMAGE" "$IMAGE" \
-    && use_guacd "${OLD_GUACD:-$GUACD}" \
+    && put_env "$WORK/env.old" \
     && compose up -d --no-build --pull never >/dev/null 2>&1 \
     && answers "$CURRENT"; then
     say "IguanaXterm $CURRENT is running again, with its data as it was"
@@ -324,9 +365,9 @@ say "Starting IguanaXterm $LATEST"
 "$ENGINE" tag "$OLD_IMAGE" "iguanaxterm-backup:$STAMP"
 STAGE=swapped
 "$ENGINE" tag "$NEW_IMAGE" "$IMAGE"
-use_guacd "$NEW_GUACD"
-compose up -d --no-build --pull never >"$WORK/up" 2>&1 || { cat "$WORK/up" >&2; die "$LATEST didn't start"; }
-answers "$LATEST" || die "$LATEST didn't answer within $TIMEOUT seconds"
+put_env "$WORK/env.new"
+compose up -d --no-build --pull never >"$WORK/up" 2>&1 || { BROKEN=yes; cat "$WORK/up" >&2; die "$LATEST didn't start"; }
+answers "$LATEST" || { BROKEN=yes; die "$LATEST didn't answer within $TIMEOUT seconds"; }
 STAGE=done
 say "IguanaXterm $LATEST is running"
 rm -f "$FAILED"

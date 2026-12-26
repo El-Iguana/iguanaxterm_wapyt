@@ -184,7 +184,13 @@ def main() -> int:
             return json.loads(run.stdout.splitlines()[-1]) if run.stdout else {"error": run.stderr}
 
         def leftovers() -> list:
-            return [p.name for p in prefix.parent.iterdir() if p != prefix]
+            """The helper tidies up after it has said how it went, so allow it a while."""
+            for _ in range(150):
+                found = [p.name for p in prefix.parent.iterdir() if p != prefix]
+                if not found:
+                    break
+                time.sleep(0.1)
+            return found
 
         def electrons() -> list[int]:
             found = []
@@ -243,7 +249,6 @@ def main() -> int:
                 check("a version that doesn't start is undone",
                       said["updated"] is False and "is back" in said["message"] and installed() == "9.0.1"
                       and bool(page_url()), f"{said}\n{logs()}")
-                time.sleep(1)
                 check("... with the data it destroyed, and nothing left over", marker() == "kept" and not leftovers(),
                       (marker(), leftovers()))
                 # Cut off: the helper is killed once the broken version is in place.
@@ -264,7 +269,6 @@ def main() -> int:
                 check("an update that was cut off is undone at the next start",
                       said["updated"] is False and "is back" in said["message"] and installed() == "9.0.1"
                       and bool(page_url()) and marker() == "kept", f"{said}\n{logs()}")
-                time.sleep(1)
                 check("... and nothing is left over", not leftovers() and not plan.exists(), leftovers())
                 for pid in electrons():
                     os.kill(pid, signal.SIGTERM)

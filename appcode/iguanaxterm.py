@@ -2807,7 +2807,11 @@ class IguanaXterm(MainWindow):
 
         jobs = [(row["id"], row["name"], None, row["name"]) for row in files]
         for folder in folders:
-            jobs.extend(await self._expand_folder(entry["session_id"], folder))
+            found = await self._expand_folder(entry["session_id"], folder)
+            if found is None:   # it said why
+                filetransfer.release(chosen.id)
+                return
+            jobs.extend(found)
 
         if not jobs:
             self._toast("Nothing to download.", kind="warning")
@@ -3026,12 +3030,15 @@ class IguanaXterm(MainWindow):
         modal.show()
         await _show("/")
 
-    async def _expand_folder(self, session_id: int, folder: dict) -> list:
+    async def _expand_folder(self, session_id: int, folder: dict) -> list | None:
         """
         Walk a remote folder, streaming entries as they are found.
 
         SFTPService.walk is a @bff_stream, so the count moves while the remote
         walk is still running instead of hanging on a silent traversal.
+
+        None if it stopped before the end: part of a folder would look like
+        all of it.
         """
         parent = folder["id"].rstrip("/")
         base = folder["name"]
@@ -3041,12 +3048,12 @@ class IguanaXterm(MainWindow):
                 self._toast(item["error"].get("message", "Walk failed"), kind="error")
                 continue
             if item.get("done"):
-                break
+                return jobs
             remote = item["path"]
             relative = remote[len(parent) + 1:] if remote.startswith(parent + "/") else remote.rsplit("/", 1)[-1]
             jobs.append((remote, relative.rsplit("/", 1)[-1], None, f"{base}/{relative}"))
             self._toast(f"Scanning {base}… {len(jobs)} file(s)")
-        return jobs
+        return None
 
     async def _run_download_queue(
         self, tab_id: str, jobs: list, folder_id: str = "", renamed: int = 0,

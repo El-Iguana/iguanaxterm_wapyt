@@ -441,11 +441,15 @@ def test_a_server_that_hangs_up_twice_refused_it(shared):
     profile, _access = opened(ids, "pam-ssh")
     hung_up = paramiko.AuthenticationException("Authentication failed: transport shut down or saw EOF")
     other_pane, _access = opened(ids, "pam-ssh")
+    logins.trying(profile)
+    logins.trying(other_pane)
     assert not logins.was_refused(profile, hung_up)
     assert not logins.was_refused(other_pane, hung_up)   # under way together: the same drop
     logins.worked(profile)                               # it signed in: start over
-    assert not logins.was_refused(opened(ids, "pam-ssh")[0], hung_up)
-    assert logins.was_refused(opened(ids, "pam-ssh")[0], hung_up)
+    logins.trying(profile)
+    assert not logins.was_refused(profile, hung_up)
+    logins.trying(other_pane)                            # looked up long ago, tried only now
+    assert logins.was_refused(other_pane, hung_up)
     assert opened(ids, "pam-ssh")[1]["needs_login"]
 
 
@@ -460,13 +464,14 @@ def test_a_drives_switches_count_as_a_change(monkeypatch):
     assert access.no_longer(before, 1, files=True) == access.SITE_CHANGED
 
 
-@pytest.mark.parametrize("change", ["login", "host", "access"])
+@pytest.mark.parametrize("change", ["login", "while dialling", "account", "host", "access"])
 def test_a_folder_scan_when_something_changes(shared, monkeypatch, change):
     import asyncio
     import stat
     import types
 
     from services import sftp_service
+    from services.access import SITE_CHANGED
     from services.paths import LOGIN_NEEDED
     from services.site_list_service import SiteListService
 
@@ -479,14 +484,19 @@ def test_a_folder_scan_when_something_changes(shared, monkeypatch, change):
             return []
         if change == "login":
             mine(ids).save(ids["pam-ssh"], "ula", "two")
+        elif change == "account":
+            mine(ids).save(ids["pam-ssh"], "root", "two")
         elif change == "host":
             edit(ids, "pam-ssh", host="elsewhere")
-        else:
+        elif change == "access":
             svc(SiteListService, ids["pam"], "power").set_members(ids["list"], [])
         return [types.SimpleNamespace(filename=name, st_mode=stat.S_IFDIR, st_size=0) for name in "abc"]
 
     def _acquire(_user, _site, session):
         used.append(session["password"])
+        if change == "while dialling" and len(used) == 2:
+            mine(ids).save(ids["pam-ssh"], "ula", "two")
+            raise PermissionError(SITE_CHANGED)
         return types.SimpleNamespace(sftp=types.SimpleNamespace(listdir_attr=_listdir),
                                      lock=threading.Lock(), last_used=0)
 
@@ -499,7 +509,9 @@ def test_a_folder_scan_when_something_changes(shared, monkeypatch, change):
     said = asyncio.run(_go())
     if change == "login":
         assert used == ["one", "two", "two", "two"] and said[-1]["done"]
+    elif change == "while dialling":                     # that folder is tried again
+        assert used == ["one", "one", "two", "two", "two"] and said == [{"done": True, "files": 0, "bytes": 0}]
     else:                                                # told once, and not as if it finished
         # On another machine even the login has to be given again.
-        reason = LOGIN_NEEDED if change == "host" else "Session not found"
+        reason = {"host": LOGIN_NEEDED, "account": SITE_CHANGED, "access": "Session not found"}[change]
         assert said == [{"error": {"message": reason}}] and used == ["one"]

@@ -144,8 +144,8 @@ with sync_playwright() as p:
     page.wait_for_function("() => document.getElementById('ix-saved-path').innerText === '/'",
                            timeout=15000)
     page.locator("#ix-saved-table tr:has(td[data-column-id='name']:text-is('savetest'))").click()
-    page.once("dialog", lambda d: d.accept())
     page.click('[data-saved="delete"]')
+    page.click(".wapyt-msg-btn-primary")
     page.wait_for_timeout(1500)
     check(not saved.exists(), "Delete removes it from the server")
 

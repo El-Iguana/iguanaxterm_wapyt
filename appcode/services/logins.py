@@ -203,7 +203,12 @@ def _hung_up_before(profile: dict) -> bool:
     with _lock:
         for old in [old for old, when in _hangups.items() if now - when > _HANGUP_SECONDS]:
             del _hangups[old]
-        return profile["login_taken"] > _hangups.setdefault(stamp, now)
+        return profile.get("login_tried", now) > _hangups.setdefault(stamp, now)
+
+
+def trying(profile: dict) -> None:
+    """Signing in starts now, after any wait for another connection to it."""
+    profile["login_tried"] = time.monotonic()
 
 
 def worked(profile: dict) -> None:

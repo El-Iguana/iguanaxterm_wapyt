@@ -307,6 +307,7 @@ def _dial(session: dict, session_id: int, user_id: int):
     A connected client for the file browser, whatever the protocol. A refused
     login of this person's own (#43) says so, in words the page knows.
     """
+    logins.trying(session)
     try:
         client = _dial_protocol(session, session_id, user_id)
         logins.worked(session)

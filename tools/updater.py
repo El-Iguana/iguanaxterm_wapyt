@@ -47,6 +47,9 @@ class UpdateError(Exception):
     """Why an update can't go on, in words for the person."""
 
 
+BUSY = "IguanaXterm is being updated already. It opens by itself when that is done."
+
+
 # ── before: in the launcher ──────────────────────────────────────────────────
 
 
@@ -204,15 +207,46 @@ def prepare(release: dict, current: str, data: Path) -> dict:
             "app": str(HERE.parent), "data": str(data)}
 
 
+def claim():
+    """
+    Only one process at a time starts a helper. Windows drops the claim when the
+    process ends; by then the helper is on record. Returns what gives it up.
+    """
+    if sys.platform != "win32":
+        return lambda: None
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+    kernel32.CreateMutexW.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = kernel32.CreateMutexW(None, False, "Local\\IguanaXterm-update")
+    taken = ctypes.get_last_error() == 183   # ERROR_ALREADY_EXISTS
+    if taken:
+        kernel32.CloseHandle(handle)
+        raise UpdateError(BUSY)
+    return lambda: kernel32.CloseHandle(handle)
+
+
 def hand_over(plan: dict, wait_for: list[int]) -> None:
     """Start the helper. IguanaXterm must now quit; it waits for ``wait_for``."""
+    give_up = claim()
+    try:
+        start_helper(plan, wait_for)
+    except BaseException:
+        give_up()
+        raise
+
+
+def start_helper(plan: dict, wait_for: list[int]) -> None:
     data = Path(plan["data"])
     try:
         busy = helper_running(json.loads(pending_file(data).read_text(encoding="utf-8")))
     except (OSError, ValueError, KeyError):
         busy = False
     if busy:
-        raise UpdateError("IguanaXterm is being updated already. It opens by itself when that is done.")
+        raise UpdateError(BUSY)
     for old in (data / "updates").glob("helper*"):
         shutil.rmtree(old, ignore_errors=True)
     # A folder of its own: an earlier helper may still be showing its message.

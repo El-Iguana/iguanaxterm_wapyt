@@ -220,6 +220,15 @@ def main() -> int:
         subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True)
         check("the helper is recognised while it runs", alive and not updater.helper_running({"pid": os.getpid()}),
               f"{asked}\n{alive}")
+        give_up = updater.claim()
+        try:
+            updater.claim()
+            second = "started"
+        except updater.UpdateError as exc:
+            second = str(exc)
+        give_up()
+        updater.claim()()   # free again
+        check("two updates can't start at once", second == updater.BUSY, second)
         time.sleep(2)
         # What a failed start does, with a Yes in its dialog.
         undo = subprocess.run([python, "-c", "import iguanaxterm_launcher as l; l.confirm = lambda text: True; "

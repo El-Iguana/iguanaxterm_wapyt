@@ -289,6 +289,11 @@ def tell(text: str) -> None:
             return
 
 
+def flush(*folders: Path) -> None:
+    """Their file systems to the disk. A stuck one is left to itself."""
+    subprocess.Popen(["sync", "-f", *map(str, folders)], start_new_session=True).wait(timeout=30)
+
+
 def helper(plan: dict) -> int:
     install = Install(plan)
     result = Path(plan["data"]) / "updates" / "result.json"
@@ -298,21 +303,21 @@ def helper(plan: dict) -> int:
     else:
         updated, text = False, "IguanaXterm didn't quit, so nothing was changed. Quit it and try again."
     print(text)
-    if updated:   # the new files on the disk before the old ones go, but don't wait long for it
-        updater.attempt(lambda: subprocess.run(["sync", "-f", str(install.prefix)], timeout=30, check=True))
     part = result.with_suffix(".part")
     updater.attempt(lambda: part.write_text(json.dumps({"updated": updated, "message": text}), encoding="utf-8")
                     and part.replace(result))   # the app, started by us, shows it
-    over = updater.is_over(updated, version(install.prefix), plan)
-    if over:   # after the result: the app takes no record and no result for a helper that was ended
-        updater.pending_file(Path(plan["data"])).unlink(missing_ok=True)
-    else:
-        updater.attempt(lambda: updater.note(plan, pid=0))   # done: a start may try again
+    # After the result: the app takes no record and no result for a helper that
+    # was ended. No process on it: what is left must not keep a start waiting.
+    updater.attempt(lambda: updater.note(plan, pid=0))
     if install.app is None or install.app.poll() is not None:
         tell(text)
-    if over:
+    if updater.is_over(updated, version(install.prefix), plan):
+        shutil.rmtree(install.next, ignore_errors=True)
+        updater.attempt(lambda: flush(install.prefix, Path(plan["data"])))   # then the way back can go
+        updater.pending_file(Path(plan["data"])).unlink(missing_ok=True)
         for what in LEFT:
-            shutil.rmtree(beside(install.prefix, what), ignore_errors=True)
+            if what != "next":   # by now it could be another update's
+                shutil.rmtree(beside(install.prefix, what), ignore_errors=True)
     return 0 if updated else 1
 
 

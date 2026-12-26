@@ -133,6 +133,25 @@ def download(release: dict, folder: Path, name: str) -> Path:
     return target
 
 
+def _copy(source: Path, target: Path) -> None:
+    """On disk when this returns, and never a half one under its own name."""
+    part = target.with_name(target.name + ".part")
+    shutil.copy2(source, part)
+    with open(part, "rb+") as handle:
+        os.fsync(handle.fileno())
+    part.replace(target)
+
+
+def keep_current(data: Path) -> Path:
+    """The data as it is, readable or not, before an old backup replaces it."""
+    folder = data / "backups" / f"replaced-{time.strftime('%Y%m%d-%H%M%S')}"
+    folder.mkdir(parents=True, mode=0o700)
+    for name in (*DATA_FILES, "iguanaxterm.db-wal"):
+        if (data / name).is_file():
+            _copy(data / name, folder / name)
+    return folder
+
+
 def back_up(data: Path, version: str) -> Path:
     """The database, whole even while in use, and the keys. Keeps the last few."""
     root = data / "backups"
@@ -147,7 +166,7 @@ def back_up(data: Path, version: str) -> Path:
                 raise UpdateError("The database is damaged, so it wasn't updated.")
         for name in DATA_FILES[1:]:
             if (data / name).is_file():
-                shutil.copy2(data / name, folder / name)
+                _copy(data / name, folder / name)
     except UpdateError:
         shutil.rmtree(folder, ignore_errors=True)   # or it would push out a good one
         raise
@@ -196,7 +215,7 @@ def hand_over(plan: dict, wait_for: list[int]) -> None:
 # ── after: the helper ─────────────────────────────────────────────────────────
 
 
-def _wait_gone(pid: int, seconds: float) -> bool:
+def wait_gone(pid: int, seconds: float) -> bool:
     import ctypes
     from ctypes import wintypes
 
@@ -268,11 +287,14 @@ class Install:
 
 def restore(backup: Path, data: Path) -> None:
     """Put a backup's database and keys back, the database last and at once."""
+    for name in DATA_FILES:   # before anything is touched
+        if (backup / name).is_file() and not (backup / name).stat().st_size:
+            raise OSError(f"{backup / name} is empty")
     for name in DATA_FILES[1:]:
         if (backup / name).is_file():
-            shutil.copy2(backup / name, data / name)
+            _copy(backup / name, data / name)
     fresh = data / "iguanaxterm.db.restoring"
-    shutil.copy2(backup / "iguanaxterm.db", fresh)
+    _copy(backup / "iguanaxterm.db", fresh)
     for attempt in range(20):
         try:
             for suffix in ("-wal", "-shm"):   # they belong to the one being replaced
@@ -332,6 +354,23 @@ def finish(plan: dict, install: Install) -> tuple[bool, str]:
     return False, go_back(plan, install)
 
 
+def undo(plan: dict, install: Install) -> str:
+    """
+    For an update that was cut off, perhaps long ago: people may have worked
+    since, so what the backup replaces is kept.
+    """
+    try:
+        kept = keep_current(Path(plan["data"]))
+    except OSError as exc:
+        return f"Your data couldn't be copied first ({exc}), so nothing was changed."
+    return f"{go_back(plan, install)}\n\nThe data that was replaced:\n{kept}"
+
+
+def is_over(updated: bool, installed: str, plan: dict) -> bool:
+    """Whether the record of the update, and its way back, may go."""
+    return updated or installed == plan["old_version"]
+
+
 def go_back(plan: dict, install: Install) -> str:
     """The old version and its data again; returns what to say."""
     new, old = plan["new_version"], plan["old_version"]
@@ -359,14 +398,23 @@ def go_back(plan: dict, install: Install) -> str:
 
 def main() -> int:
     plan = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
-    note(plan)
-    if all([_wait_gone(pid, 60) for pid in plan["wait_for"]]):
-        updated, text = finish(plan, Install(Path(plan["app"]), Path(plan["data"])))
+    try:
+        note(plan)
+    except OSError as exc:   # IguanaXterm has quit by now: go on, or it stays away
+        print(f"no record: {exc}")
+    install = Install(Path(plan["app"]), Path(plan["data"]))
+    if all([wait_gone(pid, 60) for pid in plan["wait_for"]]):
+        updated, text = (False, undo(plan, install)) if plan.get("undo") else finish(plan, install)
     else:
         updated, text = False, ("IguanaXterm is still running, perhaps with a message waiting for an OK, "
                                 "so nothing was changed. Quit it and try again.")
     print(text)
-    pending_file(Path(plan["data"])).unlink(missing_ok=True)
+    try:
+        installed = install.version()
+    except OSError:
+        installed = ""
+    if is_over(updated, installed, plan):
+        pending_file(Path(plan["data"])).unlink(missing_ok=True)
     result = Path(plan["data"]) / "updates" / "result.json"
     result.write_text(json.dumps({"updated": updated, "message": text}), encoding="utf-8")
     if not os.environ.get("GANXTERM_LAUNCHER_QUIET"):

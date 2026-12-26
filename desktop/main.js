@@ -265,6 +265,7 @@ async function startLocal() {
   if (update === "running") {
     const message = "IguanaXterm is being updated. It opens by itself when that is done.";
     console.error(message);
+    app.releaseSingleInstanceLock();  // the new version is about to need it
     await dialog.showMessageBox({ type: "info", title: "IguanaXterm", message });
     return null;
   }
@@ -292,18 +293,22 @@ function updatable() {
     && fs.existsSync(path.join(ROOT, ".iguanaxterm-install"));
 }
 
-function appVersion() {
-  const about = fs.readFileSync(path.join(ROOT, "appcode", "services", "about.py"), "utf8");
+function appVersion(root = ROOT) {
+  const about = fs.readFileSync(path.join(root, "appcode", "services", "about.py"), "utf8");
   return about.match(/^VERSION = "(.+)"/m)[1];
 }
 
 // desktop/update.py's answer: one line of JSON, or a thrown Error.
 function runUpdater(...command) {
+  return runUpdaterOf(ROOT, ...command);
+}
+
+function runUpdaterOf(root, ...command) {
   return new Promise((resolve, reject) => {
     let output = "";
     let errors = "";
-    updater = spawn(path.join(ROOT, ".venv", "bin", "python"), [path.join(__dirname, "update.py"), ...command],
-      { env: { ...process.env, GANXTERM_DATA_DIR: dataDir() }, stdio: ["ignore", "pipe", "pipe"] });
+    updater = spawn(path.join(root, ".venv", "bin", "python"), [path.join(root, "desktop", "update.py"), ...command],
+      { env: { ...process.env, GANXTERM_DATA_DIR: dataDir(), IGUANAXTERM_PREFIX: ROOT }, stdio: ["ignore", "pipe", "pipe"] });
     updater.stdout.on("data", (chunk) => { output += chunk; });
     updater.stderr.on("data", (chunk) => { errors = (errors + chunk).slice(-2000); });
     updater.on("error", reject);
@@ -353,12 +358,23 @@ async function undoUpdate(why) {
   quitting = true;
   try {
     await stopServer();
-    if (!args.includes("--update-yes")) {
-      await dialog.showMessageBox({ type: "warning", title: "IguanaXterm",
-        message: "The last update was interrupted, and this version doesn't start.",
-        detail: "The previous version and your data as it was come back now." });
-    }
-    await runUpdater("go-back", String(process.pid), ...args);
+    const { backup, old_version: old, new_version: now } = JSON.parse(
+      fs.readFileSync(path.join(dataDir(), "updates", "pending.json"), "utf8"));
+    const root = [".previous", ".next"]
+      .map((what) => path.join(path.dirname(ROOT), `.${path.basename(ROOT)}${what}`))
+      .find((folder) => { try { return appVersion(folder) === old; } catch { return false; } });
+    if (!backup || !root) throw new Error("The server stopped while starting.");
+    const { response } = args.includes("--update-yes") ? { response: 0 } : await dialog.showMessageBox({
+      type: "warning",
+      title: "IguanaXterm",
+      message: `The update to ${now} was interrupted, and IguanaXterm doesn't start.`,
+      detail: `Go back to ${old}, with your data as it was on ${fs.statSync(backup).mtime.toLocaleString()}? `
+        + "Anything saved since then is replaced; a copy of it is kept.",
+      buttons: ["Go back", "Quit"],
+      defaultId: 1,
+      cancelId: 1,
+    });
+    if (response === 0) await runUpdaterOf(root, "go-back", String(process.pid), ...args);
   } catch (error) {
     dialog.showErrorBox("IguanaXterm could not start", `${error.message}\n\n${why.slice(-3000)}`);
   }
@@ -415,12 +431,15 @@ async function reportReady() {
   fs.writeFileSync(`${file}.part`, JSON.stringify({ version: appVersion() }));
   fs.renameSync(`${file}.part`, file);
   const result = path.join(path.dirname(file), "result.json");
-  for (let i = 0; i < 100 && !quitting; i += 1) {
+  while (!quitting) {
     if (fs.existsSync(result)) {
       const { updated, message } = JSON.parse(fs.readFileSync(result, "utf8"));
       dialog.showMessageBox(win, { type: updated ? "info" : "warning", title: "IguanaXterm", message });
       return;
     }
+    // The helper was ended first. We are up, so the update worked: leave
+    // nothing that would offer to undo it at some later start.
+    if (pendingUpdate() !== "running") { await runUpdater("settle"); return; }
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
 }

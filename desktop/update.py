@@ -19,6 +19,7 @@ backup go back. The shared part is ``tools/updater.py``.
 from __future__ import annotations
 
 import argparse
+import ctypes
 import json
 import os
 import re
@@ -32,8 +33,9 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PREFIX = HERE.parent
-for _folder in (HERE, PREFIX, PREFIX / "tools"):   # the helper, an install, a checkout
+# Going back runs from the old copy, since the new one may be what is broken.
+PREFIX = Path(os.environ.get("IGUANAXTERM_PREFIX") or HERE.parent)
+for _folder in (HERE, HERE.parent, HERE.parent / "tools"):   # the helper, an install, a checkout
     if (_folder / "updater.py").is_file():
         sys.path.insert(0, str(_folder))
         break
@@ -57,6 +59,31 @@ def version(prefix: Path) -> str:
 def beside(prefix: Path, what: str) -> Path:
     """On the same file system, so putting it in place is a rename."""
     return prefix.with_name(f".{prefix.name}.{what}")
+
+
+def old_copy(prefix: Path, wanted: str) -> Path | None:
+    """The version before a cut-off update, wherever that left it."""
+    for folder in (beside(prefix, "previous"), beside(prefix, "next")):
+        try:
+            if version(folder) == wanted and (folder / MARKER).is_file():
+                return folder
+        except OSError:
+            pass
+    return None
+
+
+def exchange(one: Path, other: Path) -> None:
+    """Swap two folders in one step, so there is an install at every moment."""
+    try:
+        rename = ctypes.CDLL(None, use_errno=True).renameat2
+        if rename(-100, os.fsencode(one), -100, os.fsencode(other), 2) == 0:   # AT_FDCWD, RENAME_EXCHANGE
+            return
+    except AttributeError:   # an old C library
+        pass
+    between = one.with_name(one.name + ".swap")   # not on this file system
+    one.rename(between)
+    other.rename(one)
+    between.rename(other)
 
 
 # ── before: called by the app ────────────────────────────────────────────────
@@ -115,7 +142,7 @@ def prepare() -> dict:
 def helper_python(folder: Path) -> Path:
     """A Python that isn't in the folder about to be moved; no packages needed."""
     base = Path(sys.base_prefix).resolve()
-    if not base.is_relative_to(PREFIX.resolve()):
+    if not any(base.is_relative_to(folder.resolve()) for folder in (PREFIX, HERE.parent)):
         return base / "bin" / "python3"   # install.sh: uv's own
     shutil.copytree(base, folder / "python", symlinks=True,
                     ignore=shutil.ignore_patterns("site-packages", "__pycache__", "include", "share"))
@@ -138,7 +165,7 @@ def settle() -> dict:
 
 def go_back(pid: int, args: list[str]) -> dict:
     plan = pending()
-    if not plan.get("backup") or not beside(PREFIX, "previous").is_dir():
+    if not plan.get("backup") or not old_copy(PREFIX, plan["old_version"]):
         raise UpdateError("There is nothing to go back to.")
     return hand_over(pid, args, {**plan, "undo": True})
 
@@ -200,7 +227,7 @@ class Install:
     """The installed copy, for ``updater.finish``."""
 
     def __init__(self, plan: dict) -> None:
-        self.prefix, self.args = Path(plan["app"]), plan["args"]
+        self.plan, self.prefix, self.args = plan, Path(plan["app"]), plan["args"]
         self.previous, self.next = beside(self.prefix, "previous"), beside(self.prefix, "next")
         self.ready = Path(plan["data"]) / "updates" / "ready.json"
         self.app: subprocess.Popen | None = None
@@ -208,12 +235,13 @@ class Install:
     def setup(self, which: str) -> bool:
         if which == "new":
             shutil.rmtree(self.previous, ignore_errors=True)
-            self.prefix.rename(self.previous)
-            self.next.rename(self.prefix)
-        elif self.previous.exists():   # or the old one never moved
-            if self.prefix.exists():
-                self.prefix.rename(self.next)
-            self.previous.rename(self.prefix)
+            exchange(self.prefix, self.next)
+            self.next.rename(self.previous)
+        elif version(self.prefix) != self.plan["old_version"]:   # or it never moved
+            old = old_copy(self.prefix, self.plan["old_version"])
+            if old is None:
+                return False
+            exchange(self.prefix, old)
         return True
 
     def start(self) -> None:
@@ -259,17 +287,22 @@ def helper(plan: dict) -> int:
     result = Path(plan["data"]) / "updates" / "result.json"
     updater.note(plan)
     if wait_gone(plan["wait_for"], 60):
-        updated, text = (False, updater.go_back(plan, install)) if plan.get("undo") else updater.finish(plan, install)
+        updated, text = (False, updater.undo(plan, install)) if plan.get("undo") else updater.finish(plan, install)
     else:
         updated, text = False, "IguanaXterm didn't quit, so nothing was changed. Quit it and try again."
     print(text)
-    updater.pending_file(Path(plan["data"])).unlink(missing_ok=True)
+    try:
+        over = updater.is_over(updated, version(install.prefix), plan)
+    except OSError:
+        over = False
+    if over:
+        updater.pending_file(Path(plan["data"])).unlink(missing_ok=True)
     part = result.with_suffix(".part")
     part.write_text(json.dumps({"updated": updated, "message": text}), encoding="utf-8")
     part.replace(result)   # the app, started by us, shows it
     if install.app is None or install.app.poll() is not None:
         tell(text)
-    if install.prefix.exists():
+    if over:
         for folder in (install.previous, install.next):
             shutil.rmtree(folder, ignore_errors=True)
     return 0 if updated else 1

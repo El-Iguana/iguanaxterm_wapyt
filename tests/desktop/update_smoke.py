@@ -210,11 +210,11 @@ def main() -> int:
             check("the package installs, with a menu entry",
                   run.returncode == 0 and installed() == "9.0.0" and str(prefix) in entry.read_text(), run.stderr)
 
-            def open_app() -> None:
+            def open_app(port: int = cdp) -> None:
                 with open(work / "electron.log", "w") as log:
                     subprocess.Popen([prefix / "desktop/node_modules/electron/dist/electron", prefix / "desktop",
                                       "--ozone-platform=x11", f"--user-data-dir={work / 'profile'}", "--update-yes",
-                                      f"--remote-debugging-port={cdp}"], env=env, stdout=log, stderr=log,
+                                      f"--remote-debugging-port={port}"], env=env, stdout=log, stderr=log,
                                      start_new_session=True)
 
             open_app()
@@ -269,7 +269,25 @@ def main() -> int:
                 check("an update that was cut off is undone at the next start",
                       said["updated"] is False and "is back" in said["message"] and installed() == "9.0.1"
                       and bool(page_url()) and marker() == "kept", f"{said}\n{logs()}")
+                check("... and what it replaced is kept", len(list((data / "backups").glob("replaced-*"))) == 1)
                 check("... and nothing is left over", not leftovers() and not plan.exists(), leftovers())
+                for pid in electrons():
+                    os.kill(pid, signal.SIGTERM)
+                while electrons():
+                    time.sleep(0.1)
+
+                # The helper is ended, but the version works: nothing may undo it later.
+                plan.write_text(json.dumps({"pid": 2 ** 22, "backup": str(data), "old_version": "9.0.0"}))
+                env["IGUANAXTERM_READY"] = str(data / "updates/ready.json")
+                (data / "updates/result.json").unlink(missing_ok=True)
+                open_app()
+                page_url()
+                del env["IGUANAXTERM_READY"]
+                for _ in range(100):
+                    if not plan.exists():
+                        break
+                    time.sleep(0.1)
+                check("a version that works ends the update, helper or not", not plan.exists(), logs())
                 for pid in electrons():
                     os.kill(pid, signal.SIGTERM)
                 while electrons():
@@ -277,14 +295,18 @@ def main() -> int:
 
                 fake = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "update.py"])
                 plan.write_text(json.dumps({"pid": fake.pid}))
-                open_app()
+                open_app(0)   # a port of its own: it stays open
                 time.sleep(4)
                 check("opened during an update, it waits",
                       "is being updated" in (work / "electron.log").read_text() and plan.exists())
+                # That one still shows its box; the copy the helper starts must get through.
                 fake.kill()
+                plan.unlink()
+                open_app()
+                check("... without keeping the new version from opening", bool(page_url()), logs())
                 check("the data folder is private", data.stat().st_mode & 0o077 == 0)
                 backups = list((data / "backups").iterdir())
-                check("the backups are private", len(backups) == 3
+                check("the backups are private", len(backups) == 4
                       and all(b.stat().st_mode & 0o077 == 0 for b in backups), backups)
         finally:
             for pid in electrons():   # only what runs from the scratch folder

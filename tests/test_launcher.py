@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import socket
 import sys
 from pathlib import Path
@@ -61,13 +62,21 @@ def test_a_stale_state_file_is_not_a_running_instance(launcher):
     assert launcher.main(["--status"]) == 1
 
 
-def test_a_start_that_fails_after_a_cut_off_update_says_how_to_go_back(launcher):
-    assert launcher.interrupted_update() == ""
-    (launcher.DATA / "updates").mkdir()
-    (launcher.DATA / "updates" / "pending.json").write_text(
-        '{"new_version": "2.9.0", "old_version": "2.8.0", "old": "C:/old-setup.exe", "backup": "C:/backups/x"}')
-    said = launcher.interrupted_update()
-    assert "C:/old-setup.exe" in said and "C:/backups/x" in said and str(launcher.DATA) in said
+def test_a_start_that_fails_after_a_cut_off_update_offers_to_go_back(launcher, monkeypatch):
+    assert not launcher.undo_interrupted_update()
+    updates = launcher.DATA / "updates"
+    updates.mkdir()
+    (updates / "old.exe").write_text("setup")
+    record = updates / "pending.json"
+    record.write_text(json.dumps({"new_version": "2.9.0", "old_version": "2.8.0", "pid": 0,
+                                  "old": str(updates / "old.exe"), "backup": str(updates)}))
+    asked = []
+    monkeypatch.setattr(launcher, "confirm", lambda text: asked.append(text))
+    assert not launcher.undo_interrupted_update()   # No: nothing happens, and it can be asked again
+    assert "2.8.0" in asked[0] and "a copy of it is kept" in asked[0] and record.exists()
+    monkeypatch.setattr(launcher, "IS_WINDOWS", False)
+    launcher.settle_update()   # a start that works ends it
+    assert not record.exists()
 
 
 def test_downloads_go_to_this_computers_downloads_folder(launcher, monkeypatch, tmp_path):

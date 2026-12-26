@@ -204,6 +204,32 @@ def test_when_the_data_cannot_go_back_the_old_version_is_not_started(updater, da
     assert not updated and install.steps[-1] == "setup old" and "first copy the files" in text
 
 
+def test_undoing_later_keeps_what_was_saved_since(updater, data, plan):
+    plan["backup"] = str(updater.back_up(data, "2.8.0"))
+    db = sqlite3.connect(data / "iguanaxterm.db")
+    db.execute("UPDATE users SET name = 'saved since'")
+    db.commit()
+    db.close()
+    install = FakeInstall(data)
+    text = updater.undo(plan, install)
+    assert people(data) == ["keeper"] and install.steps == ["stop", "setup old", "start old"]
+    kept, = (data / "backups").glob("replaced-*")
+    assert people(kept) == ["saved since"] and str(kept) in text
+
+
+def test_an_empty_key_is_never_put_back(updater, data):
+    backup = updater.back_up(data, "2.8.0")
+    (backup / "secret.key").write_text("")   # a power cut before it was on disk
+    with pytest.raises(OSError, match="is empty"):
+        updater.restore(backup, data)
+    assert (data / "secret.key").read_text() == "the key"
+
+
+def test_the_way_back_stays_until_it_is_over(updater, plan):
+    assert updater.is_over(True, "2.9.0", plan) and updater.is_over(False, "2.8.0", plan)
+    assert not updater.is_over(False, "2.9.0", plan) and not updater.is_over(False, "", plan)
+
+
 def test_a_half_done_install_can_still_be_replaced(updater, tmp_path):
     updater.Install(tmp_path / "gone", tmp_path).stop()   # no python.exe: says so, doesn't raise
 

@@ -290,15 +290,47 @@ def stop_server(server: subprocess.Popen) -> None:
         server.wait()
 
 
-def interrupted_update() -> str:
-    """How to go back, when an update was cut off before it could do that itself."""
+def pending_update() -> dict:
+    """The updater's record of an update that isn't over, or {}."""
     try:
-        plan = json.loads((DATA / "updates" / "pending.json").read_text(encoding="utf-8"))
-        return (f"\n\nAn update to {plan['new_version']} was interrupted. To go back to {plan['old_version']}, "
-                f"run this installer:\n{plan['old']}\n\nthen copy the files in this folder to {DATA}, "
-                f"replacing those there:\n{plan['backup']}")
-    except (OSError, ValueError, KeyError):
-        return ""
+        return json.loads((DATA / "updates" / "pending.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def settle_update() -> None:
+    """
+    We are up, so the update worked. Its helper removes the record itself; if it
+    was ended first, do it here, or a failed start weeks from now would offer
+    to go back.
+    """
+    plan = pending_update()
+    if plan and IS_WINDOWS:
+        import updater
+
+        updater.wait_gone(plan["pid"], 3600)
+    if plan:
+        (DATA / "updates" / "pending.json").unlink(missing_ok=True)
+
+
+def undo_interrupted_update() -> bool:
+    """Offer to go back, when an update was cut off before it could do that itself."""
+    plan = pending_update()
+    if not (plan.get("backup") and Path(plan["old"]).is_file()):
+        return False
+    taken = time.strftime("%Y-%m-%d %H:%M", time.localtime(Path(plan["backup"]).stat().st_mtime))
+    if not confirm(
+            f"An update to {plan['new_version']} was interrupted, and IguanaXterm doesn't start.\n\n"
+            f"Go back to {plan['old_version']}, with your data as it was on {taken}? "
+            "Anything saved since then is replaced; a copy of it is kept."):
+        return False
+    import updater
+
+    try:
+        updater.hand_over({**plan, "undo": True}, [os.getpid()])
+    except OSError as exc:
+        message(f"Going back couldn't start ({exc}). Nothing was changed.", error=True)
+    return True
 
 
 def launch() -> tuple[subprocess.Popen, int] | None:
@@ -312,14 +344,14 @@ def launch() -> tuple[subprocess.Popen, int] | None:
     server = start_server(port)
     if not wait_until_up(server, port):
         stop_server(server)
-        message(
-            "IguanaXterm did not start. The server log says why:\n\n"
-            f"{LOGS / 'server.log'}{interrupted_update()}", error=True,
-        )
+        if not undo_interrupted_update():
+            message(
+                "IguanaXterm did not start. The server log says why:\n\n"
+                f"{LOGS / 'server.log'}", error=True,
+            )
         return None
     write_state(port, server.pid)
-    if not os.environ.get("GANXTERM_LAUNCHER_QUIET"):   # not the updater's helper, still at it
-        (DATA / "updates" / "pending.json").unlink(missing_ok=True)
+    threading.Thread(target=settle_update, daemon=True).start()
     if first_run:
         message(
             "IguanaXterm is ready. Sign in with:\n\n"

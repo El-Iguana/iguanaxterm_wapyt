@@ -27,7 +27,12 @@ class AboutService:
         from services.release_check import latest_release
 
         result = {"ok": True, **latest_release()}
-        if result.get("newer") and os.environ.get("GANXTERM_INSTALL") == "compose":
+        install = os.environ.get("GANXTERM_INSTALL")
+        if result.get("newer") and install == "windows":
+            # The tray launcher updates (tools/windows/updater.py). The page only
+            # points there: a web request must never start an installer.
+            result["update"] = {"tray": True}
+        elif result.get("newer") and install == "compose":
             with get_db() as conn:
                 admin = current_role(conn, self._user_id) == ADMIN
             if admin:

@@ -83,6 +83,7 @@ from services.transfer import router as transfer_router  # noqa: E402
 from services.downloads import router as downloads_router  # noqa: E402
 from services.vnc_ws import router as vnc_router  # noqa: E402
 from services.rdp_ws import router as rdp_router  # noqa: E402
+from services.local_control import router as local_router, token as local_token  # noqa: E402
 from services.notice import clear_after_restart, router as notice_router  # noqa: E402
 
 APPLICATION = "iguanaxterm"
@@ -306,6 +307,8 @@ def build_app():
     application.include_router(vnc_router)
     application.include_router(rdp_router)
     application.include_router(notice_router)
+    if local_token():   # only when a launcher on this computer started us
+        application.include_router(local_router)
 
     # xterm is served from this origin because pytincture's CSP is
     # `script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:` and

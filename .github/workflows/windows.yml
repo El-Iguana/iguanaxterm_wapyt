@@ -15,6 +15,7 @@ on:
       - "service.py"
       - "manage.py"
       - "appcode/**"
+      - "tests/windows/**"
       - "pyproject.toml"
       - "uv.lock"
       - "Containerfile"
@@ -141,3 +142,48 @@ jobs:
           if (Test-Path "$app\python") { throw "python\ left behind" }
           # A silent uninstall keeps the data.
           if (-not (Test-Path "$env:LOCALAPPDATA\IguanaXterm\iguanaxterm.db")) { throw "data was removed" }
+
+  # Beside the installer job, in an account of its own: it installs too.
+  update:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: iguanaxterm_wapyt
+
+      # uv.lock resolves wapyt from ../wa_pytincture_widgetset, at the commit
+      # the Containerfile pins.
+      - name: Read the pinned wapyt commit
+        id: wapyt
+        run: |
+          $ref = (Select-String -Path iguanaxterm_wapyt/Containerfile -Pattern '^ARG WAPYT_REF=(\S+)').Matches[0].Groups[1].Value
+          "ref=$ref" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: WAwesome-AI/wa_pytincture_widgetset
+          ref: ${{ steps.wapyt.outputs.ref }}
+          path: wa_pytincture_widgetset
+
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          python-version: "3.13"
+
+      - name: Inno Setup
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+          }
+
+      - name: Update, and going back when the new version doesn't start
+        working-directory: iguanaxterm_wapyt
+        run: |
+          uv sync --frozen --group dev
+          uv run --frozen python tools/windows/build.py
+          uv run --frozen python tests/windows/update_smoke.py

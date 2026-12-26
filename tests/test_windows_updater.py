@@ -66,7 +66,7 @@ def releases(updater, tmp_path, monkeypatch):
 
 @pytest.fixture()
 def data(tmp_path):
-    """A data folder with one account, open in WAL mode as the server leaves it."""
+    """A data folder with one account, in WAL mode as the server's is."""
     folder = tmp_path / "data"
     folder.mkdir()
     db = sqlite3.connect(folder / "iguanaxterm.db")
@@ -74,9 +74,9 @@ def data(tmp_path):
     db.execute("CREATE TABLE users (name TEXT)")
     db.execute("INSERT INTO users VALUES ('keeper')")
     db.commit()
-    (folder / "secret.key").write_text("the key")
-    yield folder
     db.close()
+    (folder / "secret.key").write_text("the key")
+    return folder
 
 
 def people(folder: Path) -> list:
@@ -127,7 +127,13 @@ def test_no_way_back_no_update(updater, releases, data):
 def test_backups_are_whole_and_only_ours_are_cleared(updater, data):
     for name in ("2.1.0-20200101-000000", "2.2.0-20200102-000000", "2.3.0-20200103-000000", "mine"):
         (data / "backups" / name).mkdir(parents=True)
+    db = sqlite3.connect(data / "iguanaxterm.db")   # still open, with a row only in the WAL
+    db.execute("DELETE FROM users")
+    db.execute("INSERT INTO users VALUES ('keeper')")
+    db.commit()
+    assert (data / "iguanaxterm.db-wal").stat().st_size
     folder = updater.back_up(data, "2.8.0")
+    db.close()
     assert people(folder) == ["keeper"] and (folder / "secret.key").read_text() == "the key"
     assert sorted(p.name for p in (data / "backups").iterdir()) == [
         "2.2.0-20200102-000000", "2.3.0-20200103-000000", folder.name, "mine"]

@@ -201,15 +201,12 @@ class Install:
     def __init__(self, app: Path, data: Path) -> None:
         self.app, self.data = app, data
         self.launcher = app / "app" / "iguanaxterm_launcher.py"
+        self.started: subprocess.Popen | None = None
 
-    def _launcher(self, *args: str, exe: str = "python.exe", wait: bool = True) -> int:
-        command = [str(self.app / "python" / exe), str(self.launcher), *args]
-        options = dict(cwd=str(self.app / "app"), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL, creationflags=NO_WINDOW)
-        if wait:
-            return subprocess.run(command, timeout=60, **options).returncode
-        subprocess.Popen(command, **options)
-        return 0
+    def _launcher(self, *args: str, exe: str = "python.exe") -> subprocess.Popen:
+        return subprocess.Popen(
+            [str(self.app / "python" / exe), str(self.launcher), *args], cwd=str(self.app / "app"),
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=NO_WINDOW)
 
     def setup(self, installer: str) -> bool:
         log = self.data / "logs" / "setup.log"
@@ -221,10 +218,10 @@ class Install:
 
     def stop(self) -> None:
         if self.launcher.exists():
-            self._launcher("--stop")
+            self._launcher("--stop").wait(timeout=60)
 
     def start(self) -> None:
-        self._launcher("--after-update", exe="pythonw.exe", wait=False)
+        self.started = self._launcher("--after-update", exe="pythonw.exe")
 
     def version(self) -> str:
         text = (self.app / "app" / "appcode" / "services" / "about.py").read_text(encoding="utf-8")
@@ -233,8 +230,11 @@ class Install:
     def answers(self, version: str) -> bool:
         deadline = time.monotonic() + START_TIMEOUT
         while time.monotonic() < deadline:
-            if self._launcher("--status") == 0:
+            gone = self.started is not None and self.started.poll() is not None
+            if self._launcher("--status").wait(timeout=60) == 0:
                 return self.version() == version
+            if gone:   # it gave up: no need to wait out the rest
+                return False
             time.sleep(1)
         return False
 
@@ -246,9 +246,16 @@ def restore(backup: Path, data: Path) -> None:
             shutil.copy2(backup / name, data / name)
     fresh = data / "iguanaxterm.db.restoring"
     shutil.copy2(backup / "iguanaxterm.db", fresh)
-    for suffix in ("-wal", "-shm"):   # they belong to the one being replaced
-        (data / f"iguanaxterm.db{suffix}").unlink(missing_ok=True)
-    fresh.replace(data / "iguanaxterm.db")
+    for attempt in range(20):
+        try:
+            for suffix in ("-wal", "-shm"):   # they belong to the one being replaced
+                (data / f"iguanaxterm.db{suffix}").unlink(missing_ok=True)
+            fresh.replace(data / "iguanaxterm.db")
+            return
+        except PermissionError:   # Windows: a process that was just ended still has it open
+            if attempt == 19:
+                raise
+            time.sleep(0.5)
 
 
 def finish(plan: dict, install: Install) -> tuple[bool, str]:

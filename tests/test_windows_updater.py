@@ -379,3 +379,15 @@ def test_local_status_needs_the_token(monkeypatch):
     monkeypatch.delenv("GANXTERM_LOCAL_TOKEN")
     assert request(app, "GET", "/local/status", {local_control.HEADER: ""})[0] == 404
 
+
+
+def test_a_copy_that_fails_gives_its_room_back(updater, tmp_path, monkeypatch):
+    (tmp_path / "a").write_text("data")
+
+    def _full(*_args):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(updater.shutil, "copyfileobj", _full)
+    with pytest.raises(OSError, match="No space"):
+        updater._copy(tmp_path / "a", tmp_path / "b")
+    assert [p.name for p in tmp_path.iterdir()] == ["a"]

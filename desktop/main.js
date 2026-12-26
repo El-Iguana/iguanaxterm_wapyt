@@ -519,9 +519,22 @@ function createWindow(url, title) {
 
 // ── start ────────────────────────────────────────────────────────────────────
 
-if (!app.requestSingleInstanceLock()) {
-  app.quit();
-} else {
+// The updater's helper starts us and takes our going away for a version that
+// doesn't work. Someone who opened IguanaXterm at that moment has the lock
+// until their copy has seen that an update is running, so wait for it.
+async function onlyInstance() {
+  for (let tries = readyFile ? 100 : 1; !app.requestSingleInstanceLock(); tries--) {
+    if (tries <= 1) return false;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  }
+  return true;
+}
+
+onlyInstance().then((only) => {
+  if (!only) {
+    app.quit();
+    return;
+  }
   app.on("second-instance", () => {
     if (win) {
       if (win.isMinimized()) win.restore();
@@ -586,4 +599,4 @@ if (!app.requestSingleInstanceLock()) {
     if (updater) updater.kill();
     Promise.all([stopServer(), stopGuacd()]).finally(() => { stopped = true; app.quit(); });
   });
-}
+});

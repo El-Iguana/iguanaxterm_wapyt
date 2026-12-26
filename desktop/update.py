@@ -299,10 +299,11 @@ def helper(plan: dict) -> int:
         updated, text = False, "IguanaXterm didn't quit, so nothing was changed. Quit it and try again."
     print(text)
     part = result.with_suffix(".part")
-    part.write_text(json.dumps({"updated": updated, "message": text}), encoding="utf-8")
-    part.replace(result)   # the app, started by us, shows it
+    updater.attempt(lambda: part.write_text(json.dumps({"updated": updated, "message": text}), encoding="utf-8")
+                    and part.replace(result))   # the app, started by us, shows it
     over = updater.is_over(updated, version(install.prefix), plan)
     if over:   # after the result: the app takes no record and no result for a helper that was ended
+        os.sync()   # the new files, before the old ones go
         updater.pending_file(Path(plan["data"])).unlink(missing_ok=True)
     else:
         updater.attempt(lambda: updater.note(plan, pid=0))   # done: a start may try again

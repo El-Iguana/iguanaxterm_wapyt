@@ -136,13 +136,17 @@ def download(release: dict, folder: Path, name: str) -> Path:
 def _copy(source: Path, target: Path) -> None:
     """On disk when this returns, and never a half one under its own name."""
     part = target.with_name(target.name + ".part")
-    with open(source, "rb") as given, open(part, "wb") as handle:
-        os.chmod(part, 0o600)
-        shutil.copyfileobj(given, handle)
-        handle.flush()
-        os.fsync(handle.fileno())
-    shutil.copystat(source, part)   # last: the source may be read-only
-    part.replace(target)
+    try:
+        with open(source, "rb") as given, open(part, "wb") as handle:
+            os.chmod(part, 0o600)
+            shutil.copyfileobj(given, handle)
+            handle.flush()
+            os.fsync(handle.fileno())
+        shutil.copystat(source, part)   # last: the source may be read-only
+        part.replace(target)
+    except OSError:
+        part.unlink(missing_ok=True)   # a full disk needs the room
+        raise
 
 
 def keep_current(data: Path) -> Path:
@@ -203,8 +207,10 @@ def prepare(release: dict, current: str, data: Path) -> dict:
 def hand_over(plan: dict, wait_for: list[int]) -> None:
     """Start the helper. IguanaXterm must now quit; it waits for ``wait_for``."""
     data = Path(plan["data"])
-    helper = data / "updates" / "helper"
-    shutil.rmtree(helper, ignore_errors=True)
+    for old in (data / "updates").glob("helper*"):
+        shutil.rmtree(old, ignore_errors=True)
+    # A folder of its own: an earlier helper may still be showing its message.
+    helper = data / "updates" / f"helper-{time.time_ns()}"
     # Python itself, without the packages: they are most of its size.
     shutil.copytree(Path(sys.executable).parent, helper,
                     ignore=lambda folder, names: ["Lib"] if Path(folder) == Path(sys.executable).parent else [])
@@ -346,7 +352,7 @@ def helper_running(plan: dict) -> bool:
     name, size = ctypes.create_unicode_buffer(32768), wintypes.DWORD(32768)
     found = kernel32.QueryFullProcessImageNameW(handle, 0, name, ctypes.byref(size))
     kernel32.CloseHandle(handle)
-    return bool(found) and "\\updates\\helper\\" in name.value.lower() and not wait_gone(plan["pid"], 0)
+    return bool(found) and "\\updates\\helper-" in name.value.lower() and not wait_gone(plan["pid"], 0)
 
 
 def pending_file(data: Path) -> Path:
@@ -465,7 +471,7 @@ def main() -> int:
                                 "so nothing was changed. Quit it and try again.")
     print(text)
     result = Path(plan["data"]) / "updates" / "result.json"
-    result.write_text(json.dumps({"updated": updated, "message": text}), encoding="utf-8")
+    attempt(lambda: result.write_text(json.dumps({"updated": updated, "message": text}), encoding="utf-8"))
     if is_over(updated, install.version(), plan):
         pending_file(Path(plan["data"])).unlink(missing_ok=True)
     else:

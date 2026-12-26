@@ -233,15 +233,14 @@ def main() -> int:
                   code == 0 and "failed here before" in out and running() == "9.0.0", out)
 
             lock = project / ".update.lock"
-            lock.mkdir()
             # A process that is an update.sh, as far as "ps" can tell.
             other_run = subprocess.Popen(["bash", "-c", "sleep 60; :", "update.sh"])
-            (lock / "pid").write_text(str(other_run.pid))
+            lock.write_text(f"{other_run.pid}\n")
             make_release("9.0.6", guacd=other)
             code, out = update("--yes")
             check("two updates don't run at once", code != 0 and "another update" in out and running() == "9.0.0", out)
             other_run.kill()
-            (lock / "pid").write_text(str(os.getpid()))   # left by one that was killed, the number reused
+            lock.write_text(f"{os.getpid()}\n")   # left by one that was killed, the number reused
 
             code, out = update("--yes")
             check("an update goes through", code == 0 and running() == "9.0.6", out)
@@ -264,7 +263,7 @@ def main() -> int:
             check("a .env that must change but can't is found out first",
                   code != 0 and "can't write" in out and running() == "9.0.6", out)
             (project / ".env").chmod(0o600)
-            lock.mkdir()   # killed before it said who it was
+            lock.write_text("")   # as after a power cut
             mine = [f"{NAME}-9.0.0-2020010{day}-000000.tar" for day in (1, 2, 3)]
             for age, name in enumerate([*mine, "photos.tar", "other-9.0.0-20200101-000000.tar"], 1):
                 shutil.copy(tar, backups / name)

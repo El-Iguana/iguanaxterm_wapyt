@@ -121,7 +121,7 @@ finish() {
     swapped) roll_back </dev/null & wait $!; [ "$status" -ne 0 ] || status=1 ;;
   esac
   rm -rf "$WORK"
-  [ -z "$LOCK" ] || rm -rf "$LOCK"
+  [ -z "$LOCK" ] || rm -f "$LOCK"
   exit "$status"
 }
 trap finish EXIT
@@ -189,18 +189,31 @@ IMAGE="$(compose config --images "$SERVICE" 2>/dev/null | head -1)"
 case "$IMAGE" in *@*) die "the compose file pins IguanaXterm by digest ($IMAGE); give it a tag instead" ;; esac
 
 # One update at a time: a timer's may be waiting out its notice.
-DIR="$FOLDER/.update.lock"
-if [ -d "$DIR" ]; then
-  # By what the process is, whoever runs it: a number alone may have been reused.
-  OWNER="$(cat "$DIR/pid" 2>/dev/null || true)"
-  case "$(ps -p "${OWNER:-0}" -o args= 2>/dev/null || true)" in
-    *update.sh*) die "another update is running (process $OWNER)" ;;
-  esac
-  rm -rf "$DIR"   # left by one that was killed
+# The file appears with the process number already in it, or not at all.
+MINE="$FOLDER/.update.lock.$$"
+ours() {   # whether process $1 is an update, whoever runs it
+  if ps -p $$ -o args= >/dev/null 2>&1; then
+    case "$(ps -p "$1" -o args= 2>/dev/null || true)" in *update.sh*) return 0 ;; *) return 1 ;; esac
+  fi
+  kill -0 "$1" 2>/dev/null   # a ps without -p: any live process counts
+}
+echo $$ > "$MINE" || die "can't write to $FOLDER"
+if ! ln "$MINE" "$FOLDER/.update.lock" 2>/dev/null; then
+  OWNER="$(cat "$FOLDER/.update.lock" 2>/dev/null || true)"
+  if [ -n "$OWNER" ] && ours "$OWNER"; then
+    rm -f "$MINE"; die "another update is running (process $OWNER)"
+  fi
+  # Left by one that was killed. Moved away first: only one run can do that.
+  mv "$FOLDER/.update.lock" "$MINE.old" 2>/dev/null || true
+  if [ "$(cat "$MINE.old" 2>/dev/null || true)" != "$OWNER" ]; then
+    mv "$MINE.old" "$FOLDER/.update.lock"   # someone else's new one, after all
+  fi
+  rm -f "$MINE.old"
+  ln "$MINE" "$FOLDER/.update.lock" 2>/dev/null \
+    || { rm -f "$MINE"; die "another update has just started"; }
 fi
-mkdir "$DIR" || die "can't write to $FOLDER, or another update has just started"
-LOCK="$DIR"
-echo $$ > "$LOCK/pid"
+rm -f "$MINE"
+LOCK="$FOLDER/.update.lock"
 
 # guacd: what the compose file itself names (empty: this install has none), and
 # what is running now, for going back.
@@ -210,25 +223,26 @@ OLD_GUACD="$("$ENGINE" ps -a --filter "label=com.docker.compose.project=$PROJECT
 [ -z "$OLD_GUACD" ] || OLD_GUACD="$("$ENGINE" container inspect --format '{{.Config.Image}}' "$OLD_GUACD")"
 ENV_FILE="$FOLDER/.env"
 [ ! -L "$ENV_FILE" ] || ENV_FILE="$(readlink -f "$ENV_FILE")"
-[ -f "$ENV_FILE" ] && cp "$ENV_FILE" "$WORK/env" || : > "$WORK/env"
-# .env for guacd $1: nothing when the compose file's own pin is the same.
-env_for() {
-  if [ -z "$GUACD" ]; then cat "$WORK/env"; return; fi
-  grep -v '^GANXTERM_GUACD_IMAGE=' "$WORK/env" || true
-  [ "${GUACD##*@}" = "${1##*@}" ] || echo "GANXTERM_GUACD_IMAGE=$1"
+# What .env has to say for guacd $1: nothing if the compose file names it itself.
+wanted_guacd() { [ -z "$GUACD" ] || [ "${GUACD##*@}" = "${1##*@}" ] || echo "$1"; }
+env_is_right() {
+  [ -z "$GUACD" ] || [ "$(sed -n 's/^GANXTERM_GUACD_IMAGE=//p' "$ENV_FILE" 2>/dev/null | tail -1)" = "$(wanted_guacd "$1")" ]
 }
-env_for "$NEW_GUACD" > "$WORK/env.new"
-env_for "${OLD_GUACD:-$GUACD}" > "$WORK/env.old"
-same_env() { if [ -f "$ENV_FILE" ]; then cmp -s "$1" "$ENV_FILE"; else [ ! -s "$1" ]; fi; }
-# Whole or not at all, and not even touched when nothing changes.
-put_env() {
-  same_env "$1" && return 0
-  { [ ! -f "$ENV_FILE" ] || cp -p "$ENV_FILE" "$ENV_FILE.update"; } \
-    && cat "$1" > "$ENV_FILE.update" && mv -f "$ENV_FILE.update" "$ENV_FILE" && return 0
-  rm -f "$ENV_FILE.update"; return 1
+# Only that line, in .env as it is now; the file is replaced whole or not at all.
+set_guacd() {
+  env_is_right "$1" && return 0
+  next="$ENV_FILE.update" line="$(wanted_guacd "$1")"
+  if [ -f "$ENV_FILE" ]; then
+    cp -p "$ENV_FILE" "$next" \
+      && { grep -v '^GANXTERM_GUACD_IMAGE=' "$ENV_FILE" || [ $? -eq 1 ]; } > "$next"
+  else
+    : > "$next"
+  fi && { [ -z "$line" ] || echo "GANXTERM_GUACD_IMAGE=$line" >> "$next"; } \
+    && mv -f "$next" "$ENV_FILE" && return 0
+  rm -f "$next"; return 1
 }
-for file in env.new env.old; do
-  same_env "$WORK/$file" || { [ -w "$(dirname "$ENV_FILE")" ] && { [ ! -f "$ENV_FILE" ] || [ -w "$ENV_FILE" ]; }; } \
+for image in "$NEW_GUACD" "${OLD_GUACD:-$GUACD}"; do
+  env_is_right "$image" || { [ -w "$(dirname "$ENV_FILE")" ] && { [ ! -f "$ENV_FILE" ] || [ -w "$ENV_FILE" ]; }; } \
     || die "can't write $ENV_FILE, which has to name another guacd; nothing was changed"
 done
 
@@ -350,7 +364,7 @@ finally:
     shutil.rmtree(".restore", ignore_errors=True)
 ' < "$BACKUP" \
     && "$ENGINE" tag "$OLD_IMAGE" "$IMAGE" \
-    && put_env "$WORK/env.old" \
+    && set_guacd "${OLD_GUACD:-$GUACD}" \
     && compose up -d --no-build --pull never >/dev/null 2>&1 \
     && answers "$CURRENT"; then
     say "IguanaXterm $CURRENT is running again, with its data as it was"
@@ -365,7 +379,7 @@ say "Starting IguanaXterm $LATEST"
 "$ENGINE" tag "$OLD_IMAGE" "iguanaxterm-backup:$STAMP"
 STAGE=swapped
 "$ENGINE" tag "$NEW_IMAGE" "$IMAGE"
-put_env "$WORK/env.new"
+set_guacd "$NEW_GUACD"
 compose up -d --no-build --pull never >"$WORK/up" 2>&1 || { BROKEN=yes; cat "$WORK/up" >&2; die "$LATEST didn't start"; }
 answers "$LATEST" || { BROKEN=yes; die "$LATEST didn't answer within $TIMEOUT seconds"; }
 STAGE=done

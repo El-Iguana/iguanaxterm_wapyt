@@ -382,6 +382,7 @@ body { background: var(--ix-bg); }
 .ix-about-sub { color: var(--ix-dim); font-size: 12.5px; }
 .ix-about-update { padding: 8px 10px; border-radius: 8px; background: var(--ix-sunken);
   border: 1px solid var(--ix-border); }
+.ix-about-how { margin-top: 6px; color: var(--ix-dim); }
 .ix-about-rdp { padding: 6px 10px; font-size: 13px; color: var(--ix-dim); }
 .ix-about-rdp[data-status="unreachable"] { color: var(--ix-warn); }
 .ix-about-update .mdi-arrow-up-circle, .ix-about-update .mdi-check-circle-outline { color: var(--ix-good); }

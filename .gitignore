@@ -59,3 +59,8 @@ tests/smoke/*.png
 
 # Electron (desktop/install.sh)
 desktop/node_modules/
+
+# scripts/update.sh: each holds secret.key
+backups/
+.update.lock/
+.env.update

@@ -820,6 +820,7 @@ class IguanaXterm(MainWindow):
                 f'<span class="mdi mdi-arrow-up-circle"></span> <b>IguanaXterm {esc(release["latest"])} '
                 f'is out</b>{published}. <a href="{esc(release.get("url") or RELEASES_URL)}" '
                 'target="_blank" rel="noopener">What\'s new and how to update</a>'
+                + self._update_html(release.get("update"))
             )
         if release.get("checked"):
             return '<span class="mdi mdi-check-circle-outline"></span> This is the latest release.'
@@ -830,7 +831,18 @@ class IguanaXterm(MainWindow):
         return ('<span class="mdi mdi-cloud-off-outline"></span> Could not check for a newer release. '
                 f'<a href="{RELEASES_URL}" target="_blank" rel="noopener">See releases</a>')
 
+    def _update_html(self, update: dict | None) -> str:
+        """For Admins of a compose install: how to update it, and what that ends."""
+        if not update:
+            return ""
+        return (f'<div class="ix-about-how">On a Linux or macOS host, run <code>{html.escape(update["command"])}</code>; '
+                "for Windows, see INSTALL.md, section 7. "
+                f"{html.escape(self._restart_closes(update))} "
+                '<button type="button" class="ix-btn" data-ix-nav="notice">Tell everyone first</button></div>')
+
     def _about_dialog(self) -> None:
+        # What a restart would end is asked again below: never show old counts.
+        self._release.pop("update", None)
         esc = html.escape
         links = (
             ("mdi-book-open-variant", "Wiki", "How to use it", WIKI_URL),
@@ -859,8 +871,7 @@ class IguanaXterm(MainWindow):
             ) + "</div></div>"
         )
         modal.show()
-        if not self._release:
-            _spawn(self._check_release(), "release check")
+        _spawn(self._check_release(), "release check")
         _spawn(self._about_rdp(), "rdp status")
 
     def _theme_dialog(self) -> None:
@@ -3881,12 +3892,7 @@ class IguanaXterm(MainWindow):
             self._toast(state.get("error", "Could not load the notice."), kind="error")
             return
         notice = state.get("notice") or {}
-        count, people = int(state["connections"]), int(state["people"])
-        closes = (
-            f"A restart now would end {count} connection{'s' if count != 1 else ''} or transfer{'s' if count != 1 else ''} "
-            f"for {people} {'people' if people != 1 else 'person'}."
-            if count else "Nothing is open or transferring right now."
-        )
+        closes = self._restart_closes(state)
 
         modal = ModalWindow(ModalConfig(dispose_on_close=True, title="Notice", width=480, height=400))
         form = Form(
@@ -3943,6 +3949,16 @@ class IguanaXterm(MainWindow):
         form.on_cancel(lambda _payload: _spawn(_clear(), "clear notice"))
         modal.show()
         form.focus_first()
+
+    @staticmethod
+    def _restart_closes(state: dict) -> str:
+        """What a restart would end, from ``live.summary()``'s counts."""
+        count, people = int(state["connections"]), int(state["people"])
+        if not count:
+            return "Nothing is open or transferring right now."
+        plural = "s" if count != 1 else ""
+        return (f"A restart now would end {count} connection{plural} or transfer{plural} "
+                f"for {people} {'people' if people != 1 else 'person'}.")
 
     @staticmethod
     def _local_datetime(seconds) -> str | None:

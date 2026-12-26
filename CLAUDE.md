@@ -50,6 +50,7 @@ appcode/                # pytincture modules_path
     notice.py           #   the Admin's notice + /ws/notice (#104) — plain module
     notice_service.py   #   BFF: post / clear it, Admins only
     about.py            #   version + project links — BOTH sides
+    release_manifest.py #   signed release.json: what may be installed (#101)
     release_check.py    #   GitHub latest-release check, cached — plain module
     about_service.py    #   BFF: AboutService.latest() for About + the badge
     sftp_service.py     #   BFF: directory ops + the connection pool
@@ -198,6 +199,34 @@ workspace. Posted from the sidebar (Admins) or `manage.py notice`.
   clock is UTC.
 
 Test: `uv run --with playwright python tests/smoke/notice_smoke.py`.
+
+### Updating a server (#101, 2026-12-26)
+
+`scripts/update.sh` on the host does it; the app only announces, and never gets
+the engine's socket (a test checks the compose files). The badge's About page
+gives Admins of a compose install (`GANXTERM_INSTALL=compose`) the command.
+
+- **`release.json` + `.sig` on every release** say what may be installed:
+  `services/release_manifest.py` holds the Ed25519 public key and checks both
+  signature and shape. The other updaters (#100, #102) use the same file. It
+  must not import the app: the script pipes it into the *old* version's Python.
+- **The new image takes the name the compose file uses** (`docker tag`), so
+  neither the compose files nor `up -d --build` change. A newer guacd goes into
+  `.env` as `GANXTERM_GUACD_IMAGE`.
+- **Rolling back restores the data too**: the schema only moves forward. It also
+  puts back the guacd that was *running*: after a `git pull` the compose file may
+  already name another. Everything compose needs is pulled before the app stops.
+- **The trusted keys come from the running image**, so a new or withdrawn key
+  reaches hosts that never `git pull`.
+- A version that failed is remembered (`backups/updates/NAME.failed`); a timer
+  doesn't try it again every night.
+- A release that needs a newer compose file or script raises `UPDATER` in
+  `release_manifest.py` and the script; older scripts then stop and ask for `git pull`.
+- `release.yml` publishes last, after the Windows and image jobs. It moves
+  `latest` only then. Steps and key handling: `tools/release/README.md`.
+
+Test: `uv run python tests/update/update_smoke.py podman` (a minute; `docker` in
+CI). Its containers are `ix-update-test*`, never the real install.
 
 ### How the image is built (2026-09-26)
 
@@ -1401,7 +1430,7 @@ Worth knowing, because most of these are framework-shaped rather than typos:
 - **A release bumps the version in two places**: `pyproject.toml` and
   `appcode/services/about.py` (`VERSION`, shown in About), plus the README
   badge and `uv lock`. `tests/test_about.py` fails if the two disagree. Tag
-  `vX.Y.Z` on `main`; `windows.yml` builds the installer and the release.
+  `vX.Y.Z` on `main`; `release.yml` does the rest.
 - **About and the release check** come from Monguana: `about.py` (both
   sides), `release_check.py` (GitHub's latest-release API, cached 6 h / 30
   min on failure, a plain module because BFF modules are re-executed per

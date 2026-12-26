@@ -285,21 +285,39 @@ def restore(backup: Path, data: Path) -> None:
             time.sleep(0.5)
 
 
+def pending_file(data: Path) -> Path:
+    return data / "updates" / "pending.json"
+
+
+def note(plan: dict) -> None:
+    """
+    Put on record that this process is updating, and where the way back is. If
+    it is cut off (a restart, say), the next start finds this and can still go
+    back; until then the app sees that it must wait.
+    """
+    file = pending_file(Path(plan["data"]))
+    file.parent.mkdir(exist_ok=True)
+    part = file.with_suffix(".part")
+    part.write_text(json.dumps({**plan, "pid": os.getpid()}), encoding="utf-8")
+    part.replace(file)
+
+
+def attempt(step) -> bool:
+    try:
+        return step()
+    except Exception as exc:  # noqa: BLE001 - whatever it is, go back
+        print(f"{type(exc).__name__}: {exc}")
+        return False
+
+
 def finish(plan: dict, install: Install) -> tuple[bool, str]:
     """Install, check, and go back if needed. ``(updated, what to say)``."""
-    new, old, data = plan["new_version"], plan["old_version"], Path(plan["data"])
-
-    def attempt(step) -> bool:
-        try:
-            return step()
-        except Exception as exc:  # noqa: BLE001 - whatever it is, go back
-            print(f"{type(exc).__name__}: {exc}")
-            return False
-
+    new, data = plan["new_version"], Path(plan["data"])
     try:
         # Only now is nothing writing: work done since the question is in it.
-        backup = back_up(data, old)
-    except UpdateError as exc:
+        plan["backup"] = str(back_up(data, plan["old_version"]))
+        note(plan)
+    except (UpdateError, OSError) as exc:
         install.start()
         return False, f"IguanaXterm wasn't updated. {exc}"
 
@@ -311,36 +329,44 @@ def finish(plan: dict, install: Install) -> tuple[bool, str]:
 
     if attempt(update):
         return True, f"IguanaXterm is now version {new}."
+    return False, go_back(plan, install)
 
+
+def go_back(plan: dict, install: Install) -> str:
+    """The old version and its data again; returns what to say."""
+    new, old = plan["new_version"], plan["old_version"]
+    data, backup = Path(plan["data"]), Path(plan["backup"])
     print("going back")
     install.stop()
     # The data first: whatever happens to the program, the old one must never
     # open a database the new one changed.
     restored = attempt(lambda: restore(backup, data) or True)
 
-    def go_back() -> bool:
+    def reinstall() -> bool:
         if not install.setup(plan["old"]) or not restored:
             return False
         install.start()
         return install.answers(old)
 
-    if attempt(go_back):
-        return False, (f"IguanaXterm {new} didn't start on this computer, so version {old} is back, "
-                       f"with your data as it was.\n\nThe log: {data / 'logs' / 'update.log'}")
+    if attempt(reinstall):
+        return (f"IguanaXterm {new} didn't start on this computer, so version {old} is back, "
+                f"with your data as it was.\n\nThe log: {data / 'logs' / 'update.log'}")
     first = ("Your data is as it was" if restored else
              f"Your data is safe, but first copy the files in it to {data}, replacing those there") + f":\n{backup}"
-    return False, (f"IguanaXterm {new} didn't start, and going back to {old} failed too.\n\n"
-                   f"{first}\n\nThen run this installer:\n{plan['old']}")
+    repair = plan.get("repair") or f"run this installer:\n{plan['old']}"
+    return f"IguanaXterm {new} didn't start, and going back to {old} failed too.\n\n{first}\n\nThen {repair}"
 
 
 def main() -> int:
     plan = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+    note(plan)
     if all([_wait_gone(pid, 60) for pid in plan["wait_for"]]):
         updated, text = finish(plan, Install(Path(plan["app"]), Path(plan["data"])))
     else:
         updated, text = False, ("IguanaXterm is still running, perhaps with a message waiting for an OK, "
                                 "so nothing was changed. Quit it and try again.")
     print(text)
+    pending_file(Path(plan["data"])).unlink(missing_ok=True)
     result = Path(plan["data"]) / "updates" / "result.json"
     result.write_text(json.dumps({"updated": updated, "message": text}), encoding="utf-8")
     if not os.environ.get("GANXTERM_LAUNCHER_QUIET"):

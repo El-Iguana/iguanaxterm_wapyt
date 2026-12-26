@@ -8,6 +8,8 @@ Each command prints one line of JSON, with ``error`` when it couldn't.
     update.py check                  is there a newer release?
     update.py prepare                download and check it, unpacked beside the install
     update.py hand-over PID [ARGS]   start the helper; the app (PID) must now quit
+    update.py go-back PID [ARGS]     the same, to undo an update that was cut off
+    update.py settle                 that one works after all: tidy up
     update.py install [...]          (from an unpacked package) install it
 
 The helper waits for the app to be gone, backs up the data, swaps the folders
@@ -120,8 +122,34 @@ def helper_python(folder: Path) -> Path:
     return folder / "python" / "bin" / "python3"
 
 
-def hand_over(pid: int, args: list[str]) -> dict:
-    data, stage = data_dir(), beside(PREFIX, "next")
+def pending() -> dict:
+    try:
+        return json.loads(updater.pending_file(data_dir()).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def settle() -> dict:
+    updater.pending_file(data_dir()).unlink(missing_ok=True)
+    for what in ("previous", "next"):
+        shutil.rmtree(beside(PREFIX, what), ignore_errors=True)
+    return {"settled": True}
+
+
+def go_back(pid: int, args: list[str]) -> dict:
+    plan = pending()
+    if not plan.get("backup") or not beside(PREFIX, "previous").is_dir():
+        raise UpdateError("There is nothing to go back to.")
+    return hand_over(pid, args, {**plan, "undo": True})
+
+
+def hand_over(pid: int, args: list[str], plan: dict | None = None) -> dict:
+    data = data_dir()
+    if plan is None:
+        old = version(PREFIX)
+        plan = {"new": "new", "old": "old", "new_version": version(beside(PREFIX, "next")), "old_version": old,
+                "app": str(PREFIX), "data": str(data),
+                "repair": f"download version {old} and run its install.sh:\n{updater.RELEASES}/tag/v{old}"}
     helper = data / "updates" / "helper"
     shutil.rmtree(helper, ignore_errors=True)
     helper.mkdir(parents=True, mode=0o700)
@@ -129,9 +157,7 @@ def hand_over(pid: int, args: list[str]) -> dict:
     for source in (Path(updater.__file__), Path(__file__)):
         shutil.copy2(source, helper / source.name)
     (data / "updates" / "result.json").unlink(missing_ok=True)
-    (helper / "plan.json").write_text(json.dumps({
-        "new": "new", "old": "old", "new_version": version(stage), "old_version": version(PREFIX),
-        "app": str(PREFIX), "data": str(data), "wait_for": pid, "args": args}), encoding="utf-8")
+    (helper / "plan.json").write_text(json.dumps({**plan, "wait_for": pid, "args": args}), encoding="utf-8")
     command = [str(python), str(helper / "update.py"), "helper", str(helper / "plan.json")]
     # In a scope of its own where there is systemd: the desktop may end
     # whatever is left in the app's scope once the app is gone.
@@ -143,9 +169,17 @@ def hand_over(pid: int, args: list[str]) -> dict:
         pass
     (data / "logs").mkdir(exist_ok=True)
     with open(data / "logs" / "update.log", "w", encoding="utf-8") as log:
-        subprocess.Popen(command, cwd="/", stdin=subprocess.DEVNULL, stdout=log, stderr=log,
-                         env={**os.environ, "PYTHONUNBUFFERED": "1"}, start_new_session=True)
-    return {"started": True}
+        process = subprocess.Popen(command, cwd="/", stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                                   env={**os.environ, "PYTHONUNBUFFERED": "1"}, start_new_session=True)
+    # Only quit once it is there: from then on, another copy that is opened waits.
+    for _ in range(100):
+        if pending().get("pid") == process.pid:
+            return {"started": True}
+        if process.poll() is not None:
+            break
+        time.sleep(0.1)
+    process.kill()
+    raise UpdateError(f"The update couldn't start; {data / 'logs' / 'update.log'} says why. Nothing was changed.")
 
 
 # ── after: the helper ────────────────────────────────────────────────────────
@@ -223,11 +257,13 @@ def tell(text: str) -> None:
 def helper(plan: dict) -> int:
     install = Install(plan)
     result = Path(plan["data"]) / "updates" / "result.json"
+    updater.note(plan)
     if wait_gone(plan["wait_for"], 60):
-        updated, text = updater.finish(plan, install)
+        updated, text = (False, updater.go_back(plan, install)) if plan.get("undo") else updater.finish(plan, install)
     else:
         updated, text = False, "IguanaXterm didn't quit, so nothing was changed. Quit it and try again."
     print(text)
+    updater.pending_file(Path(plan["data"])).unlink(missing_ok=True)
     part = result.with_suffix(".part")
     part.write_text(json.dumps({"updated": updated, "message": text}), encoding="utf-8")
     part.replace(result)   # the app, started by us, shows it
@@ -257,6 +293,7 @@ def install_package(argv: list[str]) -> int:
         sys.exit(f"--import: {data_dir()} already has a database")
     source = args.source or installer.offer_import()
     stage = beside(prefix, "next")
+    data_dir().mkdir(mode=0o700, parents=True, exist_ok=True)   # before anything makes it with other rights
     prefix.parent.mkdir(parents=True, exist_ok=True)
     shutil.rmtree(stage, ignore_errors=True)
     try:
@@ -264,6 +301,7 @@ def install_package(argv: list[str]) -> int:
         shutil.copytree(PREFIX, stage, symlinks=True)
         print("==> Electron", flush=True)
         add_electron(stage, updater.manifest(version(PREFIX)), data_dir() / "updates")
+        installer.check_target(prefix)   # again: it may have been opened meanwhile
         installer.swap_in(stage, prefix)
     except UpdateError as exc:
         sys.exit(str(exc))
@@ -295,6 +333,10 @@ def main(argv: list[str]) -> int:
             answer = prepare()
         elif command == "hand-over":
             answer = hand_over(int(rest[0]), rest[1:])
+        elif command == "go-back":
+            answer = go_back(int(rest[0]), rest[1:])
+        elif command == "settle":
+            answer = settle()
         else:
             sys.exit(__doc__)
     except (UpdateError, OSError) as exc:

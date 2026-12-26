@@ -69,6 +69,13 @@ jobs:
       - name: Build the package
         working-directory: iguanaxterm_wapyt
         run: uv run --no-project --python 3.13 python tools/linux/package.py --wapyt ../wa_pytincture_widgetset
+      # Before the test, whose packages have no business in what gets signed.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: iguanaxterm-linux
+          path: iguanaxterm_wapyt/dist/*.tar.gz
+          if-no-files-found: error
+          compression-level: 0
       - name: It installs, updates and goes back
         working-directory: iguanaxterm_wapyt
         run: |
@@ -76,13 +83,7 @@ jobs:
           # Ubuntu keeps Electron's sandbox from starting unless this is allowed.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           uv sync --frozen --group dev
-          uv run --no-sync --with playwright python tests/desktop/update_smoke.py dist
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: iguanaxterm-linux
-          path: iguanaxterm_wapyt/dist/*.tar.gz
-          if-no-files-found: error
-          compression-level: 0
+          uv run --no-sync --with playwright==1.66.1 python tests/desktop/update_smoke.py dist
 
   ready:
     if: startsWith(github.ref, 'refs/tags/v')

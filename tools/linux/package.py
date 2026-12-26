@@ -24,7 +24,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 INSTALL = '''#!/bin/sh
 # Installs IguanaXterm for you, on this computer only (INSTALL.md, section 13).
-cd "$(dirname "$0")" && exec .venv/bin/python desktop/update.py install "$@"
+here="$(cd "$(dirname "$0")" && pwd)" && exec "$here/.venv/bin/python" "$here/desktop/update.py" install "$@"
 '''
 
 

@@ -52,6 +52,7 @@ let guacdLog = "";
 let origin = "";  // of the server we started
 let updater = null;  // desktop/update.py while it runs
 let updating = false;
+let cutOff = false;  // an update was interrupted, and this is what it left
 // Lets this app, and nobody else, ask our server what quitting would close
 // (services/local_control.py).
 const LOCAL_TOKEN = crypto.randomBytes(32).toString("base64url");
@@ -229,6 +230,7 @@ function startServer(port, data, extra) {
     if (!quitting) {
       quitting = true;
       if (readyFile) { console.error(serverLog.slice(-3000)); app.exit(1); return; }
+      if (cutOff) { undoUpdate(serverLog); return; }
       dialog.showErrorBox("IguanaXterm stopped",
         `The local IguanaXterm server exited (${signal || `code ${code}`}).\n\n${serverLog.slice(-3000)}`);
       app.quit();
@@ -259,12 +261,24 @@ function stopServer() {
 
 async function startLocal() {
   const data = dataDir();
+  const update = readyFile ? null : pendingUpdate();
+  if (update === "running") {
+    const message = "IguanaXterm is being updated. It opens by itself when that is done.";
+    console.error(message);
+    await dialog.showMessageBox({ type: "info", title: "IguanaXterm", message });
+    return null;
+  }
+  cutOff = update === "cut off";
   const firstRun = !fs.existsSync(path.join(data, "iguanaxterm.db"));
   const port = await freePort();
   origin = `http://${LOCAL_HOST}:${port}`;
   fs.mkdirSync(data, { recursive: true, mode: 0o700 });
   startServer(port, data, await startGuacd(data));
   await waitForServer(origin);
+  if (cutOff) {
+    cutOff = false;
+    runUpdater("settle").catch((error) => console.error(error));
+  }
   return { url: `${origin}${APP_PATH}`, firstRun };
 }
 
@@ -317,6 +331,38 @@ function openConnections() {
     request.on("error", () => resolve(null));
     request.on("timeout", () => { request.destroy(); resolve(null); });
   });
+}
+
+// What data/updates/pending.json says: null, "running", or "cut off" when the
+// helper that wrote it is gone.
+function pendingUpdate() {
+  if (!updatable()) return null;
+  let pid;
+  try {
+    ({ pid } = JSON.parse(fs.readFileSync(path.join(dataDir(), "updates", "pending.json"), "utf8")));
+  } catch { return null; }
+  try {
+    if (fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").includes("update.py")) return "running";
+  } catch { /* no such process */ }
+  return "cut off";
+}
+
+// The new version doesn't start, and the helper that would have gone back is
+// gone too: start another.
+async function undoUpdate(why) {
+  quitting = true;
+  try {
+    await stopServer();
+    if (!args.includes("--update-yes")) {
+      await dialog.showMessageBox({ type: "warning", title: "IguanaXterm",
+        message: "The last update was interrupted, and this version doesn't start.",
+        detail: "The previous version and your data as it was come back now." });
+    }
+    await runUpdater("go-back", String(process.pid), ...args);
+  } catch (error) {
+    dialog.showErrorBox("IguanaXterm could not start", `${error.message}\n\n${why.slice(-3000)}`);
+  }
+  app.quit();
 }
 
 // The page can only ask for this (a link in About); nothing happens without a
@@ -484,7 +530,9 @@ if (!app.requestSingleInstanceLock()) {
         createWindow(wanted, `IguanaXterm (${host})`);
         return;
       }
-      const { url, firstRun } = await startLocal();
+      const started = await startLocal();
+      if (!started) { app.quit(); return; }
+      const { url, firstRun } = started;
       createWindow(url, "IguanaXterm");
       if (readyFile) reportReady().catch((error) => console.error(error));
       if (firstRun) {
@@ -501,6 +549,7 @@ if (!app.requestSingleInstanceLock()) {
       console.error(`IguanaXterm could not start: ${error.stack || error}\n${serverLog.slice(-3000)}`);
       quitting = true;
       if (readyFile) { await Promise.all([stopServer(), stopGuacd()]); app.exit(1); return; }
+      if (cutOff) { undoUpdate(serverLog); return; }
       dialog.showErrorBox("IguanaXterm could not start", `${error.message}\n\n${serverLog.slice(-3000)}`);
       app.quit();
     }

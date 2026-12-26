@@ -290,6 +290,17 @@ def stop_server(server: subprocess.Popen) -> None:
         server.wait()
 
 
+def interrupted_update() -> str:
+    """How to go back, when an update was cut off before it could do that itself."""
+    try:
+        plan = json.loads((DATA / "updates" / "pending.json").read_text(encoding="utf-8"))
+        return (f"\n\nAn update to {plan['new_version']} was interrupted. To go back to {plan['old_version']}, "
+                f"run this installer:\n{plan['old']}\n\nthen copy the files in this folder to {DATA}, "
+                f"replacing those there:\n{plan['backup']}")
+    except (OSError, ValueError, KeyError):
+        return ""
+
+
 def launch() -> tuple[subprocess.Popen, int] | None:
     """Start the server and wait for it; ``None`` after telling the user why not."""
     DATA.mkdir(parents=True, exist_ok=True)
@@ -303,10 +314,12 @@ def launch() -> tuple[subprocess.Popen, int] | None:
         stop_server(server)
         message(
             "IguanaXterm did not start. The server log says why:\n\n"
-            f"{LOGS / 'server.log'}", error=True,
+            f"{LOGS / 'server.log'}{interrupted_update()}", error=True,
         )
         return None
     write_state(port, server.pid)
+    if not os.environ.get("GANXTERM_LAUNCHER_QUIET"):   # not the updater's helper, still at it
+        (DATA / "updates" / "pending.json").unlink(missing_ok=True)
     if first_run:
         message(
             "IguanaXterm is ready. Sign in with:\n\n"

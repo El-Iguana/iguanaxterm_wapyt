@@ -61,6 +61,15 @@ def test_a_stale_state_file_is_not_a_running_instance(launcher):
     assert launcher.main(["--status"]) == 1
 
 
+def test_a_start_that_fails_after_a_cut_off_update_says_how_to_go_back(launcher):
+    assert launcher.interrupted_update() == ""
+    (launcher.DATA / "updates").mkdir()
+    (launcher.DATA / "updates" / "pending.json").write_text(
+        '{"new_version": "2.9.0", "old_version": "2.8.0", "old": "C:/old-setup.exe", "backup": "C:/backups/x"}')
+    said = launcher.interrupted_update()
+    assert "C:/old-setup.exe" in said and "C:/backups/x" in said and str(launcher.DATA) in said
+
+
 def test_downloads_go_to_this_computers_downloads_folder(launcher, monkeypatch, tmp_path):
     monkeypatch.delenv("GANXTERM_DOWNLOAD_DIR", raising=False)
     monkeypatch.setattr(launcher.Path, "home", lambda: tmp_path)

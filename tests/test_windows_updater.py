@@ -185,6 +185,8 @@ def test_going_back_restores_the_data(updater, data, plan, trouble):
     install = FakeInstall(data, **trouble)
     updated, text = updater.finish(plan, install)
     assert not updated and "2.8.0 is back" in text
+    record = json.loads(updater.pending_file(data).read_text())   # for a start after a cut-off update
+    assert people(Path(record["backup"])) == ["keeper"]
     assert install.steps[-3:] == ["stop", "setup old", "start old"]
     assert people(data) == ["keeper"]
 

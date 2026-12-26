@@ -874,8 +874,8 @@ here, and says so if that server does not answer. `--local` overrides this.
 now…**. It says how many connections will close and does nothing until you
 choose **Update now**. Then it downloads the new version, checks that it is
 signed by this project, quits, backs up your data and starts the new one. If
-that doesn't start, the old one is put back with your data as it was. The last
-three backups are in `~/.local/share/iguanaxterm/backups`, and
+that doesn't start, the old one is put back with your data as it was, also when
+the computer was turned off half way. The last three backups are in `~/.local/share/iguanaxterm/backups`, and
 `logs/update.log` beside them says what happened. It never updates by itself,
 and `GANXTERM_UPDATE_CHECK=off` turns it off along with the check for new
 versions. By hand, or from an older version: quit IguanaXterm and run the new

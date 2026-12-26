@@ -203,11 +203,15 @@ def main() -> int:
             entry = home / ".local/share/applications/iguanaxterm.desktop"
             check("the package installs, with a menu entry",
                   run.returncode == 0 and installed() == "9.0.0" and str(prefix) in entry.read_text(), run.stderr)
-            with open(work / "electron.log", "w") as log:
-                subprocess.Popen([prefix / "desktop/node_modules/electron/dist/electron", prefix / "desktop",
-                                  "--ozone-platform=x11", f"--user-data-dir={work / 'profile'}", "--update-yes",
-                                  f"--remote-debugging-port={cdp}"], env=env, stdout=log, stderr=log,
-                                 start_new_session=True)
+
+            def open_app() -> None:
+                with open(work / "electron.log", "w") as log:
+                    subprocess.Popen([prefix / "desktop/node_modules/electron/dist/electron", prefix / "desktop",
+                                      "--ozone-platform=x11", f"--user-data-dir={work / 'profile'}", "--update-yes",
+                                      f"--remote-debugging-port={cdp}"], env=env, stdout=log, stderr=log,
+                                     start_new_session=True)
+
+            open_app()
             check("it starts", bool(page_url()), logs())
             db = sqlite3.connect(data / "iguanaxterm.db")
             db.execute("CREATE TABLE marker (note TEXT)")
@@ -242,8 +246,41 @@ def main() -> int:
                 time.sleep(1)
                 check("... with the data it destroyed, and nothing left over", marker() == "kept" and not leftovers(),
                       (marker(), leftovers()))
+                # Cut off: the helper is killed once the broken version is in place.
+                (data / "updates/result.json").unlink(missing_ok=True)
+                ask(pw)
+                plan = data / "updates/pending.json"
+                for _ in range(600):
+                    if installed() == "9.0.2":
+                        break
+                    time.sleep(0.05)
+                os.kill(json.loads(plan.read_text())["pid"], signal.SIGKILL)
+                for _ in range(100):
+                    if not electrons():
+                        break
+                    time.sleep(0.1)
+                open_app()   # from the menu, say
+                said = outcome()
+                check("an update that was cut off is undone at the next start",
+                      said["updated"] is False and "is back" in said["message"] and installed() == "9.0.1"
+                      and bool(page_url()) and marker() == "kept", f"{said}\n{logs()}")
+                time.sleep(1)
+                check("... and nothing is left over", not leftovers() and not plan.exists(), leftovers())
+                for pid in electrons():
+                    os.kill(pid, signal.SIGTERM)
+                while electrons():
+                    time.sleep(0.1)
+
+                fake = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "update.py"])
+                plan.write_text(json.dumps({"pid": fake.pid}))
+                open_app()
+                time.sleep(4)
+                check("opened during an update, it waits",
+                      "is being updated" in (work / "electron.log").read_text() and plan.exists())
+                fake.kill()
+                check("the data folder is private", data.stat().st_mode & 0o077 == 0)
                 backups = list((data / "backups").iterdir())
-                check("the backups are private", len(backups) == 2
+                check("the backups are private", len(backups) == 3
                       and all(b.stat().st_mode & 0o077 == 0 for b in backups), backups)
         finally:
             for pid in electrons():   # only what runs from the scratch folder

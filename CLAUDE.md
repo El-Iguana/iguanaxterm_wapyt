@@ -189,8 +189,11 @@ workspace. Posted from the sidebar (Admins) or `manage.py notice`.
   goes for anything else that wants to push to an idle page.
 - **The sockets re-read the row every 2 s** (one shared read), because
   `manage.py` is another process and can't tell them.
-- **`clear_after_restart()`** at startup drops a notice whose time is past or
-  within 10 minutes: the restart it announced has happened.
+- **`clear_after_restart()`** runs on the startup event, not at import, and
+  drops a notice only once its time has come: a crash before the planned
+  restart must not hide the warning. So restarting *early* leaves it up; clear it.
+- **The page also takes it down itself** (`left`), because after an expired login
+  the socket can't come back to say so. `IxNotice.retry()` runs after signing in.
 - `manage.py notice` takes minutes from now, not a clock time: the container's
   clock is UTC.
 

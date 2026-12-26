@@ -57,9 +57,17 @@ def count() -> int:
 
 
 def summary() -> tuple[int, int]:
-    """``(connections, people)``: what a restart would close, and for how many."""
+    """
+    ``(connections, people)``: what a restart would close, and for how many.
+    Terminals, desktops and folder saves, plus the pooled connections behind
+    file browsers, uploads and downloads.
+    """
+    from services.pool import sftp_pool, transfer_pool
+
     with _lock:
-        return len(_entries), len({entry[0] for entry in _entries.values()})
+        owners = [entry[0] for entry in _entries.values()]
+    owners += [user_id for pool in (sftp_pool, transfer_pool) for user_id, _site in pool.keys()]
+    return len(owners), len(set(owners))
 
 
 def _allowed(conn, user_id: int, session_id: int, kind: str) -> bool:

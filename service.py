@@ -231,7 +231,6 @@ class BodyLimitExceptUploads:
 
 def build_app():
     init_db()
-    clear_after_restart()
 
     # Both hooks are registered by dotted path rather than by calling
     # set_user_authenticator()/set_bff_policy_hook(). create_app() loads its own
@@ -346,6 +345,9 @@ def build_app():
     application.mount(
         "/static", StaticFiles(directory=str(APPCODE / "static")), name="static"
     )
+
+    # At startup, not here: importing this module is not a restart.
+    application.on_event("startup")(clear_after_restart)
 
     @application.on_event("shutdown")
     async def _close_pool() -> None:

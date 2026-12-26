@@ -12,6 +12,9 @@
   let tries = 0;
   let notice = null;
   let hidden = null;   // the id of the one this person closed
+  let socket = null;
+  let retryTimer = 0;
+  let expiryTimer = 0;
 
   function when(seconds) {
     const at = new Date(seconds * 1000);
@@ -31,16 +34,31 @@
     banner.querySelector(".ix-notice-text").textContent = notice.message;
   }
 
+  // In steps of a day at most: setTimeout can't count past 24 days.
+  function expireAt(end) {
+    const left = end - Date.now();
+    expiryTimer = setTimeout(() => {
+      if (Date.now() < end) { expireAt(end); return; }
+      notice = null;
+      show();
+    }, Math.min(Math.max(left, 0), 86400e3));
+  }
+
   function connect() {
     const scheme = window.location.protocol === "https:" ? "wss" : "ws";
-    const socket = new WebSocket(`${scheme}://${window.location.host}/ws/notice`);
+    socket = new WebSocket(`${scheme}://${window.location.host}/ws/notice`);
     socket.onmessage = (event) => {
       tries = 0;
-      notice = JSON.parse(event.data).notice;
+      const update = JSON.parse(event.data);
+      notice = update.notice;
       show();
+      // Taken down here too: once the login has expired, the socket can't
+      // come back after the restart to say so.
+      clearTimeout(expiryTimer);
+      if (update.left !== null) expireAt(Date.now() + update.left * 1000);
     };
     socket.onclose = () => {
-      setTimeout(connect, RETRY_MS[Math.min(tries, RETRY_MS.length - 1)]);
+      retryTimer = setTimeout(connect, RETRY_MS[Math.min(tries, RETRY_MS.length - 1)]);
       tries += 1;
     };
   }
@@ -51,6 +69,14 @@
     show();
   });
 
-  window.IxNotice = { show };
+  // Now rather than at the next retry: someone has just signed in again.
+  function retry() {
+    if (socket.readyState !== WebSocket.CLOSED) return;
+    clearTimeout(retryTimer);
+    tries = 0;
+    connect();
+  }
+
+  window.IxNotice = { retry };
   connect();
 })();

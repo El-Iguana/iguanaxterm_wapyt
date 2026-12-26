@@ -353,6 +353,8 @@ class IguanaXterm(MainWindow):
         self._signed_in_at = 0.0
 
         def _done(lost) -> None:
+            if getattr(js.window, "IxNotice", None):
+                js.window.IxNotice.retry()   # refused while the login was expired
             if int(lost):
                 self._toast("Signed in. Your last action gave up waiting; please repeat it.",
                             kind="warning")
@@ -3881,9 +3883,9 @@ class IguanaXterm(MainWindow):
         notice = state.get("notice") or {}
         count, people = int(state["connections"]), int(state["people"])
         closes = (
-            f"A restart now would close {count} connection{'s' if count != 1 else ''} "
+            f"A restart now would end {count} connection{'s' if count != 1 else ''} or transfer{'s' if count != 1 else ''} "
             f"for {people} {'people' if people != 1 else 'person'}."
-            if count else "No terminals or desktops are open right now."
+            if count else "Nothing is open or transferring right now."
         )
 
         modal = ModalWindow(ModalConfig(dispose_on_close=True, title="Notice", width=480, height=400))
@@ -3909,6 +3911,11 @@ class IguanaXterm(MainWindow):
             form.set_busy(True)
             try:
                 at = values.get("at")
+                # Half filled in, it reads as empty, which would post no time.
+                picker = modal.body.querySelector('input[type="datetime-local"]')
+                if picker and picker.validity.badInput:
+                    form.set_errors({"at": "Give both a date and a time, or neither."})
+                    return
                 # The browser reads a time without an offset as local time.
                 seconds = int(js.Date.new(at).getTime() // 1000) if at else 0
                 result = await NoticeService().post_async(values.get("message") or "", seconds)

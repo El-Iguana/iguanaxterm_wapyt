@@ -32,6 +32,8 @@ MAX_MESSAGE = 300
 MAX_AHEAD = 366 * 86400
 # How long a notice stays after its time, for a restart that runs late.
 GRACE = 10 * 60
+# "Now" is allowed: the page gives whole minutes, so this minute reads as past.
+SLACK = 60
 REFRESH = 2.0
 
 router = APIRouter()
@@ -50,6 +52,15 @@ def current(now: Optional[float] = None) -> Optional[dict]:
     return {"id": row["stamp"], "message": row["message"], "at": row["at"]}
 
 
+def _unchanged(at: int) -> bool:
+    """
+    Whether ``at`` is the current notice's time, to the minute (all the page
+    gives): its text can still be changed once a restart is running late.
+    """
+    up = current()
+    return bool(up and up["at"] and up["at"] // 60 == at // 60)
+
+
 def problem(message: str, at: int, now: Optional[float] = None) -> dict:
     """What is wrong with a notice, by field; empty when it can be posted."""
     now = time.time() if now is None else now
@@ -57,7 +68,7 @@ def problem(message: str, at: int, now: Optional[float] = None) -> dict:
         return {"message": "Write a message or give a time."}
     if len(message) > MAX_MESSAGE:
         return {"message": f"At most {MAX_MESSAGE} characters."}
-    if at and at < now:
+    if at and at < now - SLACK and not _unchanged(at):
         return {"at": "That time has passed."}
     if at and at > now + MAX_AHEAD:
         return {"at": "That is more than a year away."}
@@ -92,12 +103,13 @@ def clear() -> bool:
 
 def clear_after_restart(now: Optional[float] = None) -> None:
     """
-    At startup: the restart a notice announced has just happened, so drop it
-    if its time is near or past. One for later, or with no time, stays.
+    At startup: drop a notice whose time has come, since this is the restart it
+    announced. One for later stays, however soon: this may be a crash, and the
+    planned restart is still to come. So does one with no time.
     """
     now = time.time() if now is None else now
     with get_db() as conn:
-        conn.execute("DELETE FROM notice WHERE at > 0 AND at <= ?", (now + GRACE,))
+        conn.execute("DELETE FROM notice WHERE at > 0 AND at <= ?", (now,))
     _forget()
 
 
@@ -106,13 +118,25 @@ def _forget() -> None:
         _cache.clear()
 
 
-def _shared() -> Optional[dict]:
-    """``current()``, read at most every ``REFRESH`` seconds for all sockets."""
+def _shared() -> tuple[Optional[dict], frozenset]:
+    """
+    The notice and the ids of every account, read at most every ``REFRESH``
+    seconds for all sockets together.
+    """
     with _lock:
         now = time.monotonic()
         if not _cache or now >= _cache["until"]:
-            _cache.update(until=now + REFRESH, notice=current())
-        return _cache["notice"]
+            with get_db() as conn:
+                accounts = frozenset(row["id"] for row in conn.execute("SELECT id FROM users"))
+            _cache.update(until=now + REFRESH, notice=current(), accounts=accounts)
+        return _cache["notice"], _cache["accounts"]
+
+
+def _message(notice: Optional[dict]) -> str:
+    # `left`: when the page should take it down by itself. A page whose login has
+    # expired can't reconnect after the restart to be told.
+    left = notice["at"] + GRACE - time.time() if notice and notice["at"] else None
+    return json.dumps({"notice": notice, "left": left})
 
 
 @router.websocket("/ws/notice")
@@ -122,7 +146,8 @@ async def notice_socket(websocket: WebSocket) -> None:
         return
     session = getattr(websocket, "session", None)
     user = session.get("user") if session else None
-    if not current_user_id(user if isinstance(user, dict) else None):
+    user_id = current_user_id(user if isinstance(user, dict) else None)
+    if not user_id or user_id not in (await asyncio.to_thread(_shared))[1]:
         await websocket.close(code=CLOSE_UNAUTHENTICATED)
         return
     await websocket.accept()
@@ -132,9 +157,12 @@ async def notice_socket(websocket: WebSocket) -> None:
     shown: object = ()   # not a notice and not None: the first pass always sends
     try:
         while not gone.done():
-            notice = await asyncio.to_thread(_shared)
+            notice, accounts = await asyncio.to_thread(_shared)
+            if user_id not in accounts:   # deleted meanwhile
+                await websocket.close(code=CLOSE_UNAUTHENTICATED)
+                break
             if notice != shown:
-                await websocket.send_text(json.dumps({"notice": notice}))
+                await websocket.send_text(_message(notice))
                 shown = notice
             await asyncio.wait({gone}, timeout=REFRESH)
     except (WebSocketDisconnect, RuntimeError):

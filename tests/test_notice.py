@@ -39,7 +39,7 @@ def test_post_replace_clear(notice):
 
 @pytest.mark.parametrize("message, ahead, field", [
     ("", None, "message"), ("x" * 301, None, "message"),
-    ("late", -60, "at"), ("far", 400 * 86400, "at"),
+    ("late", -120, "at"), ("far", 400 * 86400, "at"),
 ])
 def test_what_is_refused(notice, message, ahead, field):
     at = 0 if ahead is None else int(time.time()) + ahead
@@ -77,7 +77,9 @@ def test_a_restart_drops_the_notice_that_announced_it(notice):
     now = time.time()
     notice.post("soon", int(now) + 120)
     notice.clear_after_restart()
-    assert notice.current() is None, "restarted two minutes early"
+    assert notice.current(), "a crash before the planned restart must not hide the warning"
+    notice.clear_after_restart(now + 121)
+    assert notice.current() is None
     notice.post("tonight", int(now) + 6 * 3600)
     notice.clear_after_restart()
     assert notice.current()["message"] == "tonight"
@@ -86,8 +88,20 @@ def test_a_restart_drops_the_notice_that_announced_it(notice):
     assert notice.current()["message"] == "no time given"
 
 
-def test_the_dialog_counts_connections_and_people(notice, world):
+def test_a_late_restarts_text_can_still_be_changed(notice, world):
+    """The page sends the time back in whole minutes, by then in the past."""
+    db, _ids = world
+    at = int(time.time()) - 185
+    with db.get_db() as conn:
+        conn.execute("INSERT INTO notice (id, stamp, message, at) VALUES (1, 1, 'Updating', ?)", (at,))
+    result = service_for(1, "admin").post("Running late", at - at % 60)
+    assert result["ok"] and notice.current()["message"] == "Running late"
+    assert "at" in service_for(1, "admin").post("other", at - 600)["errors"]
+
+
+def test_the_dialog_counts_connections_and_people(notice, world, monkeypatch):
     from services import live
+    from services.pool import transfer_pool
 
     _db, ids = world
     tokens = [live.register(ids[who], ids["pam-ssh"], "terminal", lambda _r: None)
@@ -95,6 +109,10 @@ def test_the_dialog_counts_connections_and_people(notice, world):
     try:
         state = service_for(1, "admin").get()
         assert (state["connections"], state["people"]) == (3, 2)
+        # vic only has an upload running.
+        monkeypatch.setattr(transfer_pool, "keys", lambda: [(ids["vic"], ids["pete-ssh"])])
+        state = service_for(1, "admin").get()
+        assert (state["connections"], state["people"]) == (4, 3)
     finally:
         for token in tokens:
             live.unregister(token)
@@ -163,6 +181,37 @@ def test_a_change_from_another_process_arrives(notice, world):
     asyncio.run(go())
 
 
+def test_a_deleted_account_is_dropped(notice, world):
+    from services.user_service import UserService
+
+    _db, ids = world
+
+    async def go():
+        async with WebSocket(application({"user_id": ids["ula"]}), "/ws/notice") as ws:
+            await ws.receive()
+            svc(UserService, 1, "admin").delete(ids["ula"])
+            with pytest.raises(Closed) as closed:
+                await ws.receive()
+            assert closed.value.code == 4401
+
+    asyncio.run(go())
+    assert ws_refusal_code(application({"user_id": ids["ula"]}), "/ws/notice") == 4401
+
+
+def test_the_page_is_told_when_to_take_it_down(notice):
+    at = int(time.time()) + 60
+    notice.post("", at)
+
+    async def go():
+        async with WebSocket(application({"user_id": 1}), "/ws/notice") as ws:
+            left = (await ws.receive())["left"]
+            assert abs(left - 60 - notice.GRACE) < 5
+            notice.post("no time")
+            assert (await ws.receive())["left"] is None
+
+    asyncio.run(go())
+
+
 def test_leaving_ends_the_socket(notice):
     async def go():
         ws = WebSocket(application({"user_id": 1}), "/ws/notice")
@@ -182,6 +231,8 @@ def test_the_command_line(notice, capsys):
     assert manage.notice("Updating", 30, False) == 0
     assert capsys.readouterr().out.strip() == "Notice: restart in 30 min - Updating"
     assert abs(notice.current()["at"] - time.time() - 1800) < 5
+    assert manage.notice("Now", 0, False) == 0
+    assert "restart due - Now" in capsys.readouterr().out
     assert manage.notice("", -5, False) == 1
     assert "passed" in capsys.readouterr().err
     assert manage.notice("", None, True) == 0 and notice.current() is None

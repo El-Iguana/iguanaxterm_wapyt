@@ -383,8 +383,8 @@ docker compose exec iguanaxterm python manage.py notice "Updating" --in 30
 docker compose exec iguanaxterm python manage.py notice --clear
 ```
 
-A notice with a time goes away with the restart, or ten minutes after its time.
-One without a time stays until an Admin clears it.
+A notice with a time goes away with a restart after that time, or by itself ten
+minutes later. If you restart early, or gave no time, clear it yourself.
 
 **Update to a newer version**
 

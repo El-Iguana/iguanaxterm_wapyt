@@ -99,6 +99,12 @@ def main() -> int:
             shot = os.environ.get("IX_SHOTS")
             if shot:
                 admin.screenshot(path=f"{shot}/dialog.png")
+            picker = admin.locator('input[type="datetime-local"]')
+            picker.press("Tab"); picker.press("Backspace")   # empties one part, leaving it half filled
+            admin.get_by_role("button", name="Post notice").click()
+            check("a half-filled time is refused",
+                  wait(lambda: "both a date and a time" in admin.locator(".wapyt-modal").inner_text(), 5))
+            picker.fill(when)
             admin.get_by_role("button", name="Post notice").click()
             check("a User sees it without reloading", wait(banner.is_visible, 10))
             text = banner.inner_text()
@@ -119,19 +125,25 @@ def main() -> int:
             admin.get_by_role("button", name="Clear notice").click()
             check("clearing takes it down everywhere", wait(lambda: not banner.is_visible(), 10))
 
-            manage("notice", "From the host", "--in", "5")
+            manage("notice", "From the host", "--in", "1")
             check("one posted from the host arrives", wait(lambda: "From the host" in banner.inner_text(), 10))
 
             ula.wait_for_timeout(66000)   # both logins expire; nobody touches anything
             check("waiting for notices does not ask for the password",
                   ula.locator("dialog.ix-signin").count() == 0 and banner.is_visible())
 
+            # Her login has expired, so after the restart her page is refused:
+            # signing in again must bring the socket back at once.
             server.terminate()
             server.wait(30)
             server = start()
             fresh = sign_in("ula")
             fresh.wait_for_timeout(4000)
             check("the restart it announced takes it down", not fresh.locator("#ix-notice").is_visible())
+            ula.locator('.wapyt-toolbar-btn[data-group="mode"][data-id="tiled"]').click()   # a BFF call
+            ula.locator("dialog.ix-signin [name=password]").fill(PASSWORD)
+            ula.keyboard.press("Enter")
+            check("signing in again takes the old one down at once", wait(lambda: not banner.is_visible(), 8))
         finally:
             server.terminate()
             server.wait(30)

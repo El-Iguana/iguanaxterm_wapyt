@@ -290,6 +290,53 @@ def stop_server(server: subprocess.Popen) -> None:
         server.wait()
 
 
+def pending_update() -> dict:
+    """The updater's record of an update that isn't over, or {}."""
+    try:
+        return json.loads((DATA / "updates" / "pending.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def settle_update() -> None:
+    """
+    We are up, so the update worked. Its helper removes the record itself; if it
+    was ended first, do it here, or a failed start weeks from now would offer
+    to go back.
+    """
+    plan = pending_update()
+    if plan and IS_WINDOWS:
+        import updater
+
+        while updater.helper_running(plan):
+            time.sleep(1)
+    if plan:
+        (DATA / "updates" / "pending.json").unlink(missing_ok=True)
+
+
+def undo_interrupted_update() -> bool:
+    """Offer to go back, when an update was cut off before it could do that itself."""
+    plan = pending_update()
+    if not (plan.get("backup") and Path(plan["backup"]).is_dir() and Path(plan["old"]).is_file()):
+        return False
+    import updater
+
+    if IS_WINDOWS and updater.helper_running(plan):
+        message("IguanaXterm is being updated. It opens by itself when that is done.")
+        return True
+    taken = time.strftime("%Y-%m-%d %H:%M", time.localtime(Path(plan["backup"]).stat().st_mtime))
+    if not confirm(
+            f"An update to {plan['new_version']} was interrupted, and IguanaXterm doesn't start.\n\n"
+            f"Go back to {plan['old_version']}, with your data as it was on {taken}? "
+            "Anything saved since then is replaced; a copy of it is kept."):
+        return False
+    try:
+        updater.hand_over({**plan, "undo": True}, [os.getpid()])
+    except (OSError, updater.UpdateError) as exc:
+        message(f"Going back couldn't start ({exc}). Nothing was changed.", error=True)
+    return True
+
+
 def launch() -> tuple[subprocess.Popen, int] | None:
     """Start the server and wait for it; ``None`` after telling the user why not."""
     DATA.mkdir(parents=True, exist_ok=True)
@@ -301,12 +348,14 @@ def launch() -> tuple[subprocess.Popen, int] | None:
     server = start_server(port)
     if not wait_until_up(server, port):
         stop_server(server)
-        message(
-            "IguanaXterm did not start. The server log says why:\n\n"
-            f"{LOGS / 'server.log'}", error=True,
-        )
+        if not undo_interrupted_update():
+            message(
+                "IguanaXterm did not start. The server log says why:\n\n"
+                f"{LOGS / 'server.log'}", error=True,
+            )
         return None
     write_state(port, server.pid)
+    threading.Thread(target=settle_update, daemon=True).start()
     if first_run:
         message(
             "IguanaXterm is ready. Sign in with:\n\n"

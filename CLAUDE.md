@@ -68,6 +68,8 @@ appcode/                # pytincture modules_path
   vendor/xterm/         #   vendored xterm.js — served at /xterm
   wapyt-99.99.99-*.whl  #   dev wheel the BROWSER installs (not the venv copy)
 tests/                  # CPython unit tests for the pure modules
+tools/updater.py        # checks, backs up, goes back: Windows and the Linux desktop app
+tools/linux/package.py  # the desktop app's release files
 tools/windows/          # native Windows install: launcher, build.py, Inno Setup
 desktop/                # Electron app: the Linux local install (or a named server)
   install.sh, install.py #  installs a copy in ~/.local/lib/iguanaxterm + menu entry
@@ -123,6 +125,13 @@ app showed two sets of data depending on what was running.
 - **`manage.py import-data`** (`install.sh --import VOLUME|backup`) copies a
   server's data into an install with none. It checks that the key decrypts every
   stored secret first, and never touches an existing database.
+- **A release's package** (#100, `tools/linux/package.py`) is the same install
+  with a whole Python as `.venv`, and Electron as a file of its own.
+- **Updating** is `desktop/update.py`, run by `main.js` after a Yes in a native
+  dialog; the page only has a link (`iguanaxterm-app://update`) that asks. A
+  helper with its own Python, in its own systemd scope, outlives Electron, swaps
+  the folders and waits for `main.js` to write `ready.json`. No error box may
+  open while it waits. `tests/desktop/update_smoke.py` does it for real.
 
 Why bother when the browser works:
 
@@ -956,7 +965,7 @@ sign-in clobbered the other's. pytincture rc13's `cookie_namespace` fixes
 that at the source; drop the separate address once the namespace is switched
 on (see "Cookie names" above).
 
-- **Updating** (#102) is `tools/windows/updater.py`, started only from the tray
+- **Updating** (#102) is `tools/updater.py`, started only from the tray
   or `--update`, never by a web request; About just points at the tray. Setup
   replaces the Python the launcher runs on, so a helper with its own copy of
   Python (standard library only) does the installing, and reinstalls the

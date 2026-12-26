@@ -360,7 +360,7 @@ async function undoUpdate(why) {
     await stopServer();
     const { backup, old_version: old, new_version: now } = JSON.parse(
       fs.readFileSync(path.join(dataDir(), "updates", "pending.json"), "utf8"));
-    const root = [".previous", ".next"]
+    const root = [".previous", ".next", ".swap"]
       .map((what) => path.join(path.dirname(ROOT), `.${path.basename(ROOT)}${what}`))
       .find((folder) => { try { return appVersion(folder) === old; } catch { return false; } });
     if (!backup || !root) throw new Error("The server stopped while starting.");
@@ -432,6 +432,7 @@ async function reportReady() {
   fs.renameSync(`${file}.part`, file);
   const result = path.join(path.dirname(file), "result.json");
   while (!quitting) {
+    const state = pendingUpdate();  // before looking for the result, which is written first
     if (fs.existsSync(result)) {
       const { updated, message } = JSON.parse(fs.readFileSync(result, "utf8"));
       dialog.showMessageBox(win, { type: updated ? "info" : "warning", title: "IguanaXterm", message });
@@ -439,7 +440,7 @@ async function reportReady() {
     }
     // The helper was ended first. We are up, so the update worked: leave
     // nothing that would offer to undo it at some later start.
-    if (pendingUpdate() !== "running") { await runUpdater("settle"); return; }
+    if (state !== "running") { await runUpdater("settle"); return; }
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
 }

@@ -63,6 +63,7 @@ def test_a_stale_state_file_is_not_a_running_instance(launcher):
 
 
 def test_a_start_that_fails_after_a_cut_off_update_offers_to_go_back(launcher, monkeypatch):
+    monkeypatch.syspath_prepend(str(PATH.parents[1]))   # updater.py, beside it in an install
     assert not launcher.undo_interrupted_update()
     updates = launcher.DATA / "updates"
     updates.mkdir()

@@ -22,7 +22,6 @@ import argparse
 import ctypes
 import json
 import os
-import re
 import select
 import shutil
 import signal
@@ -43,6 +42,7 @@ import updater  # noqa: E402
 from updater import UpdateError  # noqa: E402
 
 MARKER = ".iguanaxterm-install"
+LEFT = ("previous", "next", "swap")   # what an update may leave beside the install
 ELECTRON = Path("desktop") / "node_modules" / "electron" / "dist"
 
 
@@ -52,8 +52,7 @@ def data_dir() -> Path:
 
 
 def version(prefix: Path) -> str:
-    text = (prefix / "appcode" / "services" / "about.py").read_text(encoding="utf-8")
-    return re.search(r'^VERSION = "(.+)"', text, re.M).group(1)
+    return updater.version_in(prefix)
 
 
 def beside(prefix: Path, what: str) -> Path:
@@ -63,12 +62,9 @@ def beside(prefix: Path, what: str) -> Path:
 
 def old_copy(prefix: Path, wanted: str) -> Path | None:
     """The version before a cut-off update, wherever that left it."""
-    for folder in (beside(prefix, "previous"), beside(prefix, "next")):
-        try:
-            if version(folder) == wanted and (folder / MARKER).is_file():
-                return folder
-        except OSError:
-            pass
+    for what in LEFT:
+        if version(beside(prefix, what)) == wanted and (beside(prefix, what) / MARKER).is_file():
+            return beside(prefix, what)
     return None
 
 
@@ -80,9 +76,13 @@ def exchange(one: Path, other: Path) -> None:
             return
     except AttributeError:   # an old C library
         pass
-    between = one.with_name(one.name + ".swap")   # not on this file system
+    between = beside(one, "swap")   # not on this file system
     one.rename(between)
-    other.rename(one)
+    try:
+        other.rename(one)
+    except OSError:
+        between.rename(one)
+        raise
     between.rename(other)
 
 
@@ -158,7 +158,7 @@ def pending() -> dict:
 
 def settle() -> dict:
     updater.pending_file(data_dir()).unlink(missing_ok=True)
-    for what in ("previous", "next"):
+    for what in LEFT:
         shutil.rmtree(beside(PREFIX, what), ignore_errors=True)
     return {"settled": True}
 
@@ -241,7 +241,10 @@ class Install:
             old = old_copy(self.prefix, self.plan["old_version"])
             if old is None:
                 return False
-            exchange(self.prefix, old)
+            if self.prefix.exists():
+                exchange(self.prefix, old)
+            else:
+                old.rename(self.prefix)
         return True
 
     def start(self) -> None:
@@ -291,20 +294,17 @@ def helper(plan: dict) -> int:
     else:
         updated, text = False, "IguanaXterm didn't quit, so nothing was changed. Quit it and try again."
     print(text)
-    try:
-        over = updater.is_over(updated, version(install.prefix), plan)
-    except OSError:
-        over = False
-    if over:
-        updater.pending_file(Path(plan["data"])).unlink(missing_ok=True)
     part = result.with_suffix(".part")
     part.write_text(json.dumps({"updated": updated, "message": text}), encoding="utf-8")
     part.replace(result)   # the app, started by us, shows it
+    over = updater.is_over(updated, version(install.prefix), plan)
+    if over:   # after the result: the app takes no record and no result for a helper that was ended
+        updater.pending_file(Path(plan["data"])).unlink(missing_ok=True)
     if install.app is None or install.app.poll() is not None:
         tell(text)
     if over:
-        for folder in (install.previous, install.next):
-            shutil.rmtree(folder, ignore_errors=True)
+        for what in LEFT:
+            shutil.rmtree(beside(install.prefix, what), ignore_errors=True)
     return 0 if updated else 1
 
 

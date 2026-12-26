@@ -136,9 +136,12 @@ def download(release: dict, folder: Path, name: str) -> Path:
 def _copy(source: Path, target: Path) -> None:
     """On disk when this returns, and never a half one under its own name."""
     part = target.with_name(target.name + ".part")
-    shutil.copy2(source, part)
-    with open(part, "rb+") as handle:
+    with open(source, "rb") as given, open(part, "wb") as handle:
+        os.chmod(part, 0o600)
+        shutil.copyfileobj(given, handle)
+        handle.flush()
         os.fsync(handle.fileno())
+    shutil.copystat(source, part)   # last: the source may be read-only
     part.replace(target)
 
 
@@ -270,8 +273,7 @@ class Install:
         self.started = self._launcher("--after-update", exe="pythonw.exe")
 
     def version(self) -> str:
-        text = (self.app / "app" / "appcode" / "services" / "about.py").read_text(encoding="utf-8")
-        return re.search(r'^VERSION = "(.+)"', text, re.M).group(1)
+        return version_in(self.app / "app")
 
     def answers(self, version: str) -> bool:
         deadline = time.monotonic() + START_TIMEOUT
@@ -287,14 +289,16 @@ class Install:
 
 def restore(backup: Path, data: Path) -> None:
     """Put a backup's database and keys back, the database last and at once."""
-    for name in DATA_FILES:   # before anything is touched
-        if (backup / name).is_file() and not (backup / name).stat().st_size:
-            raise OSError(f"{backup / name} is empty")
-    for name in DATA_FILES[1:]:
-        if (backup / name).is_file():
-            _copy(backup / name, data / name)
+    if not (backup / "iguanaxterm.db").stat().st_size:
+        raise OSError(f"{backup / 'iguanaxterm.db'} is empty")
     fresh = data / "iguanaxterm.db.restoring"
-    _copy(backup / "iguanaxterm.db", fresh)
+    _copy(backup / "iguanaxterm.db", fresh)   # first: the one that may not fit
+    for name in DATA_FILES[1:]:
+        # Updates don't change the keys, so mostly there is nothing to do; and
+        # an empty one, from a power cut, must never replace a good one.
+        key = (backup / name).read_bytes() if (backup / name).is_file() else b""
+        if key and not ((data / name).is_file() and (data / name).read_bytes() == key):
+            _copy(backup / name, data / name)
     for attempt in range(20):
         try:
             for suffix in ("-wal", "-shm"):   # they belong to the one being replaced
@@ -305,6 +309,35 @@ def restore(backup: Path, data: Path) -> None:
             if attempt == 19:
                 raise
             time.sleep(0.5)
+
+
+def version_in(folder: Path) -> str:
+    """Which version is there; "" when that can't be read, as after a power cut."""
+    try:
+        text = (folder / "appcode" / "services" / "about.py").read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return ""
+    found = re.search(r'^VERSION = "(.+)"', text, re.M)
+    return found.group(1) if found else ""
+
+
+def helper_running(plan: dict) -> bool:
+    """Whether the process on record is still our helper (Windows): numbers are reused."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.QueryFullProcessImageNameW.argtypes = [
+        wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+    handle = kernel32.OpenProcess(0x1000, False, plan["pid"])  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return False
+    name, size = ctypes.create_unicode_buffer(32768), wintypes.DWORD(32768)
+    found = kernel32.QueryFullProcessImageNameW(handle, 0, name, ctypes.byref(size))
+    kernel32.CloseHandle(handle)
+    return bool(found) and "\\updates\\helper\\" in name.value.lower() and not wait_gone(plan["pid"], 0)
 
 
 def pending_file(data: Path) -> Path:
@@ -381,8 +414,17 @@ def go_back(plan: dict, install: Install) -> str:
     # open a database the new one changed.
     restored = attempt(lambda: restore(backup, data) or True)
 
+    repair = plan.get("repair") or f"run this installer:\n{plan['old']}"
+    if not restored:
+        # Then the old version may not run either. The record stays, so the next
+        # start offers this again.
+        return (f"IguanaXterm {new} didn't start, and your data couldn't be put back, so {old} wasn't either. "
+                "Make sure the disk isn't full, then start IguanaXterm to try again.\n\n"
+                f"By hand: delete iguanaxterm.db-wal and iguanaxterm.db-shm in {data}, copy the files from this "
+                f"folder there, except empty ones:\n{backup}\n\nThen {repair}")
+
     def reinstall() -> bool:
-        if not install.setup(plan["old"]) or not restored:
+        if not install.setup(plan["old"]):
             return False
         install.start()
         return install.answers(old)
@@ -390,10 +432,8 @@ def go_back(plan: dict, install: Install) -> str:
     if attempt(reinstall):
         return (f"IguanaXterm {new} didn't start on this computer, so version {old} is back, "
                 f"with your data as it was.\n\nThe log: {data / 'logs' / 'update.log'}")
-    first = ("Your data is as it was" if restored else
-             f"Your data is safe, but first copy the files in it to {data}, replacing those there") + f":\n{backup}"
-    repair = plan.get("repair") or f"run this installer:\n{plan['old']}"
-    return f"IguanaXterm {new} didn't start, and going back to {old} failed too.\n\n{first}\n\nThen {repair}"
+    return (f"IguanaXterm {new} didn't start, and going back to {old} failed too.\n\n"
+            f"Your data is as it was. There is a copy in:\n{backup}\n\nTo repair IguanaXterm, {repair}")
 
 
 def main() -> int:
@@ -409,14 +449,10 @@ def main() -> int:
         updated, text = False, ("IguanaXterm is still running, perhaps with a message waiting for an OK, "
                                 "so nothing was changed. Quit it and try again.")
     print(text)
-    try:
-        installed = install.version()
-    except OSError:
-        installed = ""
-    if is_over(updated, installed, plan):
-        pending_file(Path(plan["data"])).unlink(missing_ok=True)
     result = Path(plan["data"]) / "updates" / "result.json"
     result.write_text(json.dumps({"updated": updated, "message": text}), encoding="utf-8")
+    if is_over(updated, install.version(), plan):
+        pending_file(Path(plan["data"])).unlink(missing_ok=True)
     if not os.environ.get("GANXTERM_LAUNCHER_QUIET"):
         import ctypes
 

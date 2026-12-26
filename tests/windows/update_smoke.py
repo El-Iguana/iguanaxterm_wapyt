@@ -199,6 +199,38 @@ def main() -> int:
         check("a version that doesn't start is undone", said["updated"] is False and "is back" in said["message"]
               and installed() == "9.0.1" and launcher("--status").returncode == 0, f"{said}\n{logs()}")
         check("... with the data it destroyed", marker() == "kept", marker())
+
+        # Cut off: the helper is ended once the broken version is in place.
+        RESULT.unlink(missing_ok=True)
+        record = DATA / "updates" / "pending.json"
+        asked = launcher("--update", "--yes")
+        for _ in range(1200):
+            try:
+                if installed() == "9.0.2" and "backup" in record.read_text():
+                    break
+            except (OSError, AttributeError):
+                pass   # setup is replacing it
+            time.sleep(0.1)
+        python = str(APP / "python/python.exe")
+        alive = subprocess.run([python, "-c", "import iguanaxterm_launcher as l, updater; "
+                                "print(updater.helper_running(l.pending_update()))"], capture_output=True, text=True)
+        pid = json.loads(record.read_text())["pid"]
+        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True)
+        check("the helper is recognised while it runs", alive.stdout.strip() == "True",
+              f"{asked}\n{alive}")
+        time.sleep(2)
+        # What a failed start does, with a Yes in its dialog.
+        undo = subprocess.run([python, "-c", "import iguanaxterm_launcher as l; l.confirm = lambda text: True; "
+                               "print(l.undo_interrupted_update())"], capture_output=True, text=True)
+        for _ in range(1200):
+            if RESULT.exists():
+                break
+            time.sleep(0.1)
+        time.sleep(0.5)
+        said = json.loads(RESULT.read_text(encoding="utf-8")) if RESULT.exists() else {"message": "no end"}
+        check("an update that was cut off can be undone later", "is back" in said["message"]
+              and installed() == "9.0.1" and launcher("--status").returncode == 0, f"{undo}\n{said}\n{logs()}")
+        check("... with the data, and the record gone", marker() == "kept" and not record.exists(), marker())
         launcher("--stop")
         server.shutdown()
     print("ALL PASS" if not failed else "FAILED")

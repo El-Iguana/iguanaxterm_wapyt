@@ -201,7 +201,8 @@ def test_when_the_data_cannot_go_back_the_old_version_is_not_started(updater, da
     monkeypatch.setattr(updater, "restore", lambda *_args: 1 / 0)
     install = FakeInstall(data)
     updated, text = updater.finish(plan, install)
-    assert not updated and install.steps[-1] == "setup old" and "first copy the files" in text
+    assert not updated and install.steps[-1] == "stop" and "couldn't be put back" in text
+    assert updater.pending_file(data).exists()   # so the next start offers it again
 
 
 def test_undoing_later_keeps_what_was_saved_since(updater, data, plan):
@@ -217,12 +218,68 @@ def test_undoing_later_keeps_what_was_saved_since(updater, data, plan):
     assert people(kept) == ["saved since"] and str(kept) in text
 
 
-def test_an_empty_key_is_never_put_back(updater, data):
+def test_an_empty_backup_never_replaces_anything(updater, data):
     backup = updater.back_up(data, "2.8.0")
     (backup / "secret.key").write_text("")   # a power cut before it was on disk
+    updater.restore(backup, data)
+    assert (data / "secret.key").read_text() == "the key"
+    (backup / "iguanaxterm.db").write_bytes(b"")
     with pytest.raises(OSError, match="is empty"):
         updater.restore(backup, data)
-    assert (data / "secret.key").read_text() == "the key"
+    assert people(data) == ["keeper"]
+
+
+def test_a_read_only_key_is_no_obstacle(updater, data):
+    (data / "secret.key").chmod(0o400)
+    backup = updater.back_up(data, "2.8.0")
+    updater.keep_current(data)
+    updater.restore(backup, data)
+    assert (backup / "secret.key").read_text() == "the key"
+    for key in [data / "secret.key", *data.glob("backups/*/secret.key")]:
+        key.chmod(0o600)   # so Windows can clean up
+
+
+def test_a_damaged_install_has_no_version(updater, tmp_path):
+    about = tmp_path / "appcode" / "services" / "about.py"
+    assert updater.version_in(tmp_path) == ""
+    about.parent.mkdir(parents=True)
+    about.write_text("")   # a power cut
+    assert updater.version_in(tmp_path) == ""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the Linux desktop app")
+def test_swapping_folders(updater, tmp_path, monkeypatch):
+    monkeypatch.setitem(sys.modules, "updater", updater)
+    spec = importlib.util.spec_from_file_location("desktop_update", PATH.parents[1] / "desktop" / "update.py")
+    desktop = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(desktop)
+
+    def make(folder: Path, version: str) -> None:
+        (folder / "appcode/services").mkdir(parents=True)
+        (folder / "appcode/services/about.py").write_text(f'VERSION = "{version}"\n')
+        (folder / desktop.MARKER).write_text("")
+
+    prefix = tmp_path / "app"
+    plan = {"app": str(prefix), "args": [], "data": str(tmp_path), "old_version": "1.0.0"}
+    for exchange_works in (True, False):
+        if not exchange_works:
+            monkeypatch.setattr(desktop.ctypes, "CDLL", lambda *_args, **_kwargs: object())
+        make(prefix, "1.0.0")
+        make(desktop.beside(prefix, "next"), "2.0.0")
+        install = desktop.Install(plan)
+        assert install.setup("new") and desktop.version(prefix) == "2.0.0"
+        (prefix / "appcode/services/about.py").write_text("")   # damaged
+        assert install.setup("old") and desktop.version(prefix) == "1.0.0"
+        # Ended between two renames: nothing is installed.
+        prefix.rename(desktop.beside(prefix, "swap"))
+        assert install.setup("old") and desktop.version(prefix) == "1.0.0"
+        for folder in list(tmp_path.iterdir()):
+            desktop.shutil.rmtree(folder)
+
+    make(prefix, "1.0.0")   # and a swap that fails half way is put right
+    with pytest.raises(OSError):
+        desktop.exchange(prefix, tmp_path / "missing")
+    assert desktop.version(prefix) == "1.0.0"
 
 
 def test_the_way_back_stays_until_it_is_over(updater, plan):

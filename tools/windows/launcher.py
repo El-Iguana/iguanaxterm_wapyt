@@ -308,7 +308,8 @@ def settle_update() -> None:
     if plan and IS_WINDOWS:
         import updater
 
-        updater.wait_gone(plan["pid"], 3600)
+        while updater.helper_running(plan):
+            time.sleep(1)
     if plan:
         (DATA / "updates" / "pending.json").unlink(missing_ok=True)
 
@@ -316,16 +317,19 @@ def settle_update() -> None:
 def undo_interrupted_update() -> bool:
     """Offer to go back, when an update was cut off before it could do that itself."""
     plan = pending_update()
-    if not (plan.get("backup") and Path(plan["old"]).is_file()):
+    if not (plan.get("backup") and Path(plan["backup"]).is_dir() and Path(plan["old"]).is_file()):
         return False
+    import updater
+
+    if IS_WINDOWS and updater.helper_running(plan):
+        message("IguanaXterm is being updated. It opens by itself when that is done.")
+        return True
     taken = time.strftime("%Y-%m-%d %H:%M", time.localtime(Path(plan["backup"]).stat().st_mtime))
     if not confirm(
             f"An update to {plan['new_version']} was interrupted, and IguanaXterm doesn't start.\n\n"
             f"Go back to {plan['old_version']}, with your data as it was on {taken}? "
             "Anything saved since then is replaced; a copy of it is kept."):
         return False
-    import updater
-
     try:
         updater.hand_over({**plan, "undo": True}, [os.getpid()])
     except OSError as exc:

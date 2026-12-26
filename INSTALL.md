@@ -371,6 +371,21 @@ The container restarts with the engine unless you stopped it. (Podman on Linux
 does not start containers at boot by itself; a Quadlet or
 `podman generate systemd` does, see Podman's documentation.)
 
+**Tell people before a restart**
+
+Restarting closes every open terminal and desktop; people get them back with
+**Reconnect**. An Admin can warn them first with **Notice** in the sidebar: a
+time, a message, or both. Everyone signed in sees it within a few seconds,
+without reloading. The same from the host, with the time in minutes from now:
+
+```sh
+docker compose exec iguanaxterm python manage.py notice "Updating" --in 30
+docker compose exec iguanaxterm python manage.py notice --clear
+```
+
+A notice with a time goes away with the restart, or ten minutes after its time.
+One without a time stays until an Admin clears it.
+
 **Update to a newer version**
 
 From 2.1.0, IguanaXterm says when a newer release is out: an **Update x.y.z**

@@ -56,6 +56,12 @@ def count() -> int:
         return len(_entries)
 
 
+def summary() -> tuple[int, int]:
+    """``(connections, people)``: what a restart would close, and for how many."""
+    with _lock:
+        return len(_entries), len({entry[0] for entry in _entries.values()})
+
+
 def _allowed(conn, user_id: int, session_id: int, kind: str) -> bool:
     from services.access import site_access
 

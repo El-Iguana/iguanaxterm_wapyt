@@ -47,6 +47,8 @@ appcode/                # pytincture modules_path
     access.py           #   resolve_site: the ONLY way to open a site (#38)
     live.py             #   live connections; recheck() revokes (#41)
     roles.py            #   admin / power / user
+    notice.py           #   the Admin's notice + /ws/notice (#104) — plain module
+    notice_service.py   #   BFF: post / clear it, Admins only
     about.py            #   version + project links — BOTH sides
     release_check.py    #   GitHub latest-release check, cached — plain module
     about_service.py    #   BFF: AboutService.latest() for About + the badge
@@ -175,6 +177,24 @@ through pytincture's JSON route `/<app>/auth/mcp`, as the same account only.
   before connecting, reconnecting and uploading.
 
 Test: `uv run --with playwright python tests/smoke/signin_smoke.py`.
+
+### The Admin's notice (#104, 2026-12-26)
+
+One row in `notice`, shown by `static/notice.js` as a banner above the
+workspace. Posted from the sidebar (Admins) or `manage.py notice`.
+
+- **A socket (`/ws/notice`), never a polled BFF call.** An HTTP response renews
+  the login, so polling would keep every open page signed in for good, and after
+  an expiry `signin.js` would ask for the password with nobody there. The same
+  goes for anything else that wants to push to an idle page.
+- **The sockets re-read the row every 2 s** (one shared read), because
+  `manage.py` is another process and can't tell them.
+- **`clear_after_restart()`** at startup drops a notice whose time is past or
+  within 10 minutes: the restart it announced has happened.
+- `manage.py notice` takes minutes from now, not a clock time: the container's
+  clock is UTC.
+
+Test: `uv run --with playwright python tests/smoke/notice_smoke.py`.
 
 ### How the image is built (2026-09-26)
 

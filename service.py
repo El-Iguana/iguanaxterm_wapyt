@@ -83,6 +83,7 @@ from services.transfer import router as transfer_router  # noqa: E402
 from services.downloads import router as downloads_router  # noqa: E402
 from services.vnc_ws import router as vnc_router  # noqa: E402
 from services.rdp_ws import router as rdp_router  # noqa: E402
+from services.notice import clear_after_restart, router as notice_router  # noqa: E402
 
 APPLICATION = "iguanaxterm"
 # IguanaXterm's own cookie names (iguanaxterm-dev-*, __Host-iguanaxterm-*),
@@ -230,6 +231,7 @@ class BodyLimitExceptUploads:
 
 def build_app():
     init_db()
+    clear_after_restart()
 
     # Both hooks are registered by dotted path rather than by calling
     # set_user_authenticator()/set_bff_policy_hook(). create_app() loads its own
@@ -304,6 +306,7 @@ def build_app():
     application.include_router(downloads_router)
     application.include_router(vnc_router)
     application.include_router(rdp_router)
+    application.include_router(notice_router)
 
     # xterm is served from this origin because pytincture's CSP is
     # `script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:` and

@@ -188,6 +188,8 @@ from `x11vnc -storepasswd`, and **Connect** set to that machine's SSH session.
 - **Multi-user** — private session libraries, plus an admin panel
 - **Three roles** — Admin, Power User (saves their own sites, sets up Users)
   and User (connects to the sites shared with them, can't change any)
+- **Notices** — an Admin can tell everyone signed in about a planned restart;
+  it shows above their connections without a reload
 - **Site lists** — share saved sites with people: they connect with the
   stored login without ever seeing it. The file browser is per list, off by
   default, and taking access away closes whatever they have open at once
@@ -338,6 +340,7 @@ resize path and the SFTP pool — everything else is unit-level. See
 | `windows_names_smoke.py` | Windows-safe folder download names, and Linux left alone |
 | `reconnect_all_smoke.py` | Reconnect all: the count, and that dials are sequential |
 | `ftp_smoke.py` | files-only FTP panes over TLS, against `ftp_target.py` |
+| `notice_smoke.py` | the Admin's notice: two people, hiding, the command line, a real restart |
 | `maximize_smoke.py` | zooming a tile, and that the grid model is untouched |
 | `reparent_spike.py` | that a live terminal survives being moved |
 | `resize_storm_probe.py` | PTY resize traffic during a drag (a measurement) |

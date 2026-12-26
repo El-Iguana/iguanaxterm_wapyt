@@ -107,7 +107,17 @@ body { background: var(--ix-bg); }
 .ix-nav[hidden] { display: none; }
 
 /* --- workspace and the home screen ---------------------------------------- */
-.ix-workspace { position: relative; height: 100%; min-height: 0; background: var(--ix-surface); }
+.ix-workspace-column { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.ix-notice { flex: 0 0 auto; display: flex; align-items: flex-start; gap: 10px; padding: 8px 12px;
+  background: var(--ix-warn-soft); color: var(--ix-text); font-size: 13px; line-height: 1.45;
+  border-bottom: 1px solid var(--ix-warn); }
+.ix-notice[hidden] { display: none; }
+.ix-notice > .mdi { color: var(--ix-warn); font-size: 17px; line-height: 1.1; }
+.ix-notice-body { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.ix-notice button { border: 0; background: transparent; color: var(--ix-dim); cursor: pointer;
+  padding: 0 4px; font-size: 15px; }
+.ix-notice button:hover { color: var(--ix-text); }
+.ix-workspace { position: relative; flex: 1 1 auto; min-height: 0; background: var(--ix-surface); }
 .ix-host { position: absolute; inset: 0; min-height: 0; }
 .ix-host[hidden] { display: none; }
 .wapyt-tabwidget-tabs:empty { display: none; }

@@ -1,9 +1,9 @@
-# A v* tag becomes a release: test, build the server image and the Windows
-# installer, sign what they produced, and only then publish. A failure anywhere
+# A v* tag becomes a release: test, build the server image, the Windows
+# installer and the Linux desktop app, sign what they produced, and only then publish. A failure anywhere
 # publishes nothing. tools/release/README.md has the steps and the signing key.
 #
-# On a pull request only the first job runs: the image, and scripts/update.sh
-# end to end with Docker.
+# On a pull request only the first two jobs run: the image and scripts/update.sh
+# end to end with Docker, and the desktop app's package and its update.
 name: release
 
 on:
@@ -17,6 +17,11 @@ on:
       - "requirements.txt"
       - "scripts/update.sh"
       - "tests/update/**"
+      - "desktop/**"
+      - "tests/desktop/**"
+      - "tools/linux/**"
+      - "tools/updater.py"
+      - "tools/windows/build.py"
       - "tools/release/**"
       - "appcode/services/release_manifest.py"
   workflow_dispatch:
@@ -41,6 +46,43 @@ jobs:
       - run: pip install --require-hashes -r tools/release/requirements.txt
       - name: The image builds, and scripts/update.sh updates and rolls back
         run: python tests/update/update_smoke.py docker
+
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: iguanaxterm_wapyt
+      # uv.lock resolves wapyt from ../wa_pytincture_widgetset, at the commit
+      # the Containerfile pins.
+      - id: wapyt
+        run: echo "ref=$(sed -n 's/^ARG WAPYT_REF=//p' iguanaxterm_wapyt/Containerfile)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: WAwesome-AI/wa_pytincture_widgetset
+          ref: ${{ steps.wapyt.outputs.ref }}
+          path: wa_pytincture_widgetset
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          python-version: "3.13"
+      - name: Build the package
+        working-directory: iguanaxterm_wapyt
+        run: uv run --no-project --python 3.13 python tools/linux/package.py --wapyt ../wa_pytincture_widgetset
+      - name: It installs, updates and goes back
+        working-directory: iguanaxterm_wapyt
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq xvfb
+          # Ubuntu keeps Electron's sandbox from starting unless this is allowed.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          uv sync --frozen --group dev
+          uv run --no-sync --with playwright python tests/desktop/update_smoke.py dist
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: iguanaxterm-linux
+          path: iguanaxterm_wapyt/dist/*.tar.gz
+          if-no-files-found: error
+          compression-level: 0
 
   ready:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -97,7 +139,7 @@ jobs:
             org.opencontainers.image.licenses=MIT
 
   publish:
-    needs: [windows, image]
+    needs: [windows, linux, image]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -115,10 +157,14 @@ jobs:
         with:
           name: iguanaxterm-windows-setup
           path: out
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: iguanaxterm-linux
+          path: out
       - name: Sign
         env:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
-        run: python tools/release/sign.py --image "$IMAGE@$DIGEST" --out out out/*-setup.exe
+        run: python tools/release/sign.py --image "$IMAGE@$DIGEST" --out out out/*-setup.exe out/*.tar.gz
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io

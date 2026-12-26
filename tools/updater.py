@@ -1,6 +1,7 @@
 """
-Updating the Windows install (#102). ``launcher.py`` calls this from the tray
-menu; a web request never can.
+Updating an install on someone's own computer: the Windows one (#102), and what
+the Linux desktop app (#100, ``desktop/update.py``) shares with it. On Windows,
+``launcher.py`` calls this from the tray menu; a web request never can.
 
 1. :func:`available` fetches the latest release's signed ``release.json``.
 2. :func:`prepare` downloads that version's ``setup.exe`` *and the running
@@ -92,12 +93,15 @@ def available(current: str) -> dict | None:
     return release
 
 
-def download(release: dict, folder: Path) -> Path:
-    """This release's setup.exe, whole and as signed. Reused if already here."""
-    name = f"IguanaXterm-{release['version']}-setup.exe"
+def setup_name(version: str) -> str:
+    return f"IguanaXterm-{version}-setup.exe"
+
+
+def download(release: dict, folder: Path, name: str) -> Path:
+    """One of this release's files, whole and as signed. Reused if already here."""
     entry = release["files"].get(name)
     if entry is None:
-        raise UpdateError(f"IguanaXterm {release['version']} has no Windows installer.")
+        raise UpdateError(f"IguanaXterm {release['version']} has no {name}.")
     folder.mkdir(parents=True, exist_ok=True)
     target = folder / name
 
@@ -160,9 +164,9 @@ def back_up(data: Path, version: str) -> Path:
 def prepare(release: dict, current: str, data: Path) -> dict:
     """Everything the helper needs, downloaded and checked while still running."""
     updates = data / "updates"
-    new = download(release, updates)
+    new = download(release, updates, setup_name(release["version"]))
     # The way back, fetched first: afterwards may be too late.
-    old = download(manifest(current), updates)
+    old = download(manifest(current), updates, setup_name(current))
     for stale in updates.glob("*-setup.exe"):
         if stale not in (new, old):
             stale.unlink(missing_ok=True)

@@ -832,12 +832,15 @@ class IguanaXterm(MainWindow):
                 f'<a href="{RELEASES_URL}" target="_blank" rel="noopener">See releases</a>')
 
     def _update_html(self, update: dict | None) -> str:
-        """How this install is updated: by an Admin on the host, or from the Windows tray."""
+        """How this install is updated: by an Admin on the host, the Windows tray, or the desktop app."""
         if not update:
             return ""
         if update.get("tray"):
             return ('<div class="ix-about-how">To update, right-click the IguanaXterm icon by the clock '
                     "and choose <b>Check for updates…</b></div>")
+        if update.get("app"):
+            return ('<div class="ix-about-how"><a href="iguanaxterm-app://update" target="_blank">Update now…</a> '
+                    "It says what will close, and asks first.</div>")
         return (f'<div class="ix-about-how">On a Linux or macOS host, run <code>{html.escape(update["command"])}</code>; '
                 "for Windows, see INSTALL.md, section 7. "
                 f"{html.escape(self._restart_closes(update))} "

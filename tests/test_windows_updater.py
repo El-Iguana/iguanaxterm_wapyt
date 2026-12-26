@@ -1,4 +1,4 @@
-"""tools/windows/updater.py (#102): what is downloaded, and going back."""
+"""tools/updater.py (#102): what is downloaded, and going back."""
 from __future__ import annotations
 
 import base64
@@ -19,7 +19,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from _asgi import http as request
 from services import release_manifest
 
-PATH = Path(__file__).resolve().parents[1] / "tools" / "windows" / "updater.py"
+PATH = Path(__file__).resolve().parents[1] / "tools" / "updater.py"
 
 
 @pytest.fixture()
@@ -114,7 +114,7 @@ def test_both_installers_are_fetched_and_old_ones_cleared(updater, releases, dat
 def test_a_damaged_download_is_refused(updater, releases, data, served):
     releases("2.9.0", b"setup", served=served)
     with pytest.raises(updater.UpdateError, match="damaged"):
-        updater.download(updater.manifest(), data / "updates")
+        updater.download(updater.manifest(), data / "updates", updater.setup_name("2.9.0"))
     assert not list((data / "updates").iterdir())
 
 

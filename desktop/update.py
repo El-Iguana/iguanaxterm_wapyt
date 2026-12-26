@@ -1,0 +1,307 @@
+#!/usr/bin/env python3
+"""
+Updating the Linux desktop app (#100), and installing it from its package.
+
+``main.js`` runs this, with the install's own Python; a web request never can.
+Each command prints one line of JSON, with ``error`` when it couldn't.
+
+    update.py check                  is there a newer release?
+    update.py prepare                download and check it, unpacked beside the install
+    update.py hand-over PID [ARGS]   start the helper; the app (PID) must now quit
+    update.py install [...]          (from an unpacked package) install it
+
+The helper waits for the app to be gone, backs up the data, swaps the folders
+and starts the new version. If that doesn't answer, the old folder and the
+backup go back. The shared part is ``tools/updater.py``.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import select
+import shutil
+import signal
+import subprocess
+import sys
+import tarfile
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+PREFIX = HERE.parent
+for _folder in (HERE, PREFIX, PREFIX / "tools"):   # the helper, an install, a checkout
+    if (_folder / "updater.py").is_file():
+        sys.path.insert(0, str(_folder))
+        break
+import updater  # noqa: E402
+from updater import UpdateError  # noqa: E402
+
+MARKER = ".iguanaxterm-install"
+ELECTRON = Path("desktop") / "node_modules" / "electron" / "dist"
+
+
+def data_dir() -> Path:
+    base = os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share"
+    return Path(os.environ.get("GANXTERM_DATA_DIR") or Path(base) / "iguanaxterm")
+
+
+def version(prefix: Path) -> str:
+    text = (prefix / "appcode" / "services" / "about.py").read_text(encoding="utf-8")
+    return re.search(r'^VERSION = "(.+)"', text, re.M).group(1)
+
+
+def beside(prefix: Path, what: str) -> Path:
+    """On the same file system, so putting it in place is a rename."""
+    return prefix.with_name(f".{prefix.name}.{what}")
+
+
+# ── before: called by the app ────────────────────────────────────────────────
+
+
+def unpack(archive: Path, target: Path) -> None:
+    """The one folder in ``archive`` becomes ``target``."""
+    work = target.with_name(target.name + ".unpacking")
+    shutil.rmtree(work, ignore_errors=True)
+    try:
+        work.mkdir(parents=True)
+        with tarfile.open(archive) as package:
+            package.extractall(work, filter="data")
+        inner, = work.iterdir()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        inner.rename(target)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def add_electron(stage: Path, release: dict, downloads: Path) -> None:
+    """Its own download, and only when the version changed: it is most of the size."""
+    package = json.loads((stage / "desktop" / "package.json").read_text(encoding="utf-8"))
+    wanted = package["devDependencies"]["electron"]
+    have = PREFIX / ELECTRON
+    if (have / "version").is_file() and (have / "version").read_text().strip() == wanted:
+        (stage / ELECTRON).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(have, stage / ELECTRON, symlinks=True)
+        return
+    unpack(updater.download(release, downloads, f"electron-{wanted}-linux-x64.tar.gz"), stage / ELECTRON)
+
+
+def prepare() -> dict:
+    release = updater.available(version(PREFIX))
+    if release is None:
+        raise UpdateError("There is nothing newer.")
+    new, downloads, stage = release["version"], data_dir() / "updates", beside(PREFIX, "next")
+    shutil.rmtree(stage, ignore_errors=True)
+    try:
+        unpack(updater.download(release, downloads, f"IguanaXterm-{new}-linux-x86_64.tar.gz"), stage)
+        add_electron(stage, release, downloads)
+        if version(stage) != new or not (stage / MARKER).is_file():
+            raise UpdateError("That package isn't what it says it is. Nothing was changed.")
+    except (OSError, tarfile.TarError, ValueError, KeyError) as exc:
+        shutil.rmtree(stage, ignore_errors=True)
+        raise UpdateError(f"The new version couldn't be unpacked ({exc}). Nothing was changed.") from None
+    except UpdateError:
+        shutil.rmtree(stage, ignore_errors=True)
+        raise
+    finally:
+        for archive in downloads.glob("*.tar.gz"):   # unpacked, or no use
+            archive.unlink(missing_ok=True)
+    return {"version": new}
+
+
+def helper_python(folder: Path) -> Path:
+    """A Python that isn't in the folder about to be moved; no packages needed."""
+    base = Path(sys.base_prefix).resolve()
+    if not base.is_relative_to(PREFIX.resolve()):
+        return base / "bin" / "python3"   # install.sh: uv's own
+    shutil.copytree(base, folder / "python", symlinks=True,
+                    ignore=shutil.ignore_patterns("site-packages", "__pycache__", "include", "share"))
+    return folder / "python" / "bin" / "python3"
+
+
+def hand_over(pid: int, args: list[str]) -> dict:
+    data, stage = data_dir(), beside(PREFIX, "next")
+    helper = data / "updates" / "helper"
+    shutil.rmtree(helper, ignore_errors=True)
+    helper.mkdir(parents=True, mode=0o700)
+    python = helper_python(helper)
+    for source in (Path(updater.__file__), Path(__file__)):
+        shutil.copy2(source, helper / source.name)
+    (data / "updates" / "result.json").unlink(missing_ok=True)
+    (helper / "plan.json").write_text(json.dumps({
+        "new": "new", "old": "old", "new_version": version(stage), "old_version": version(PREFIX),
+        "app": str(PREFIX), "data": str(data), "wait_for": pid, "args": args}), encoding="utf-8")
+    command = [str(python), str(helper / "update.py"), "helper", str(helper / "plan.json")]
+    # In a scope of its own where there is systemd: the desktop may end
+    # whatever is left in the app's scope once the app is gone.
+    scope = ["systemd-run", "--user", "--scope", "--quiet", "--collect"]
+    try:
+        if subprocess.run([*scope, "true"], capture_output=True, timeout=10).returncode == 0:
+            command = [*scope, *command]
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    (data / "logs").mkdir(exist_ok=True)
+    with open(data / "logs" / "update.log", "w", encoding="utf-8") as log:
+        subprocess.Popen(command, cwd="/", stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                         env={**os.environ, "PYTHONUNBUFFERED": "1"}, start_new_session=True)
+    return {"started": True}
+
+
+# ── after: the helper ────────────────────────────────────────────────────────
+
+
+def wait_gone(pid: int, seconds: float) -> bool:
+    try:
+        handle = os.pidfd_open(pid)
+    except ProcessLookupError:
+        return True
+    try:
+        return bool(select.select([handle], [], [], seconds)[0])
+    finally:
+        os.close(handle)
+
+
+class Install:
+    """The installed copy, for ``updater.finish``."""
+
+    def __init__(self, plan: dict) -> None:
+        self.prefix, self.args = Path(plan["app"]), plan["args"]
+        self.previous, self.next = beside(self.prefix, "previous"), beside(self.prefix, "next")
+        self.ready = Path(plan["data"]) / "updates" / "ready.json"
+        self.app: subprocess.Popen | None = None
+
+    def setup(self, which: str) -> bool:
+        if which == "new":
+            shutil.rmtree(self.previous, ignore_errors=True)
+            self.prefix.rename(self.previous)
+            self.next.rename(self.prefix)
+        elif self.previous.exists():   # or the old one never moved
+            if self.prefix.exists():
+                self.prefix.rename(self.next)
+            self.previous.rename(self.prefix)
+        return True
+
+    def start(self) -> None:
+        self.ready.unlink(missing_ok=True)
+        self.app = subprocess.Popen(
+            [str(self.prefix / ELECTRON / "electron"), str(self.prefix / "desktop"), *self.args],
+            cwd=str(Path.home()), stdin=subprocess.DEVNULL, start_new_session=True,
+            env={**os.environ, "IGUANAXTERM_READY": str(self.ready)})
+
+    def stop(self) -> None:
+        if self.app is None:
+            return
+        for sign, seconds in ((signal.SIGTERM, 30), (signal.SIGKILL, 10)):
+            try:
+                # Everything it started, though it may itself be gone already.
+                os.killpg(self.app.pid, sign)
+                self.app.wait(timeout=seconds)
+            except (ProcessLookupError, subprocess.TimeoutExpired):
+                pass
+
+    def answers(self, wanted: str) -> bool:
+        deadline = time.monotonic() + updater.START_TIMEOUT
+        while time.monotonic() < deadline:
+            if self.ready.exists():
+                return json.loads(self.ready.read_text(encoding="utf-8"))["version"] == wanted
+            if self.app.poll() is not None:
+                return False
+            time.sleep(0.3)
+        return False
+
+
+def tell(text: str) -> None:
+    """When no window of ours is left to say it."""
+    for command in (["kdialog", "--error", text], ["zenity", "--error", "--no-markup", "--text", text],
+                    ["notify-send", "--urgency=critical", "IguanaXterm", text]):
+        if shutil.which(command[0]):
+            subprocess.Popen(command, start_new_session=True)
+            return
+
+
+def helper(plan: dict) -> int:
+    install = Install(plan)
+    result = Path(plan["data"]) / "updates" / "result.json"
+    if wait_gone(plan["wait_for"], 60):
+        updated, text = updater.finish(plan, install)
+    else:
+        updated, text = False, "IguanaXterm didn't quit, so nothing was changed. Quit it and try again."
+    print(text)
+    part = result.with_suffix(".part")
+    part.write_text(json.dumps({"updated": updated, "message": text}), encoding="utf-8")
+    part.replace(result)   # the app, started by us, shows it
+    if install.app is None or install.app.poll() is not None:
+        tell(text)
+    if install.prefix.exists():
+        for folder in (install.previous, install.next):
+            shutil.rmtree(folder, ignore_errors=True)
+    return 0 if updated else 1
+
+
+# ── installing from the package ──────────────────────────────────────────────
+
+
+def install_package(argv: list[str]) -> int:
+    import install as installer   # desktop/install.py, beside this file
+
+    parser = argparse.ArgumentParser(prog="install.sh", description="Install IguanaXterm for this user.")
+    parser.add_argument("--import", dest="source", metavar="VOLUME|PATH",
+                        help="copy a server's data into this install, if it has none")
+    parser.add_argument("--prefix", type=Path, default=installer.PREFIX, help=f"default: {installer.PREFIX}")
+    parser.add_argument("--no-menu", action="store_true", help="no application menu entry")
+    args = parser.parse_args(argv)
+    prefix = args.prefix.expanduser().resolve()
+    installer.check_target(prefix)
+    if args.source and (data_dir() / "iguanaxterm.db").exists():
+        sys.exit(f"--import: {data_dir()} already has a database")
+    source = args.source or installer.offer_import()
+    stage = beside(prefix, "next")
+    prefix.parent.mkdir(parents=True, exist_ok=True)
+    shutil.rmtree(stage, ignore_errors=True)
+    try:
+        print("==> copying", flush=True)
+        shutil.copytree(PREFIX, stage, symlinks=True)
+        print("==> Electron", flush=True)
+        add_electron(stage, updater.manifest(version(PREFIX)), data_dir() / "updates")
+        installer.swap_in(stage, prefix)
+    except UpdateError as exc:
+        sys.exit(str(exc))
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+        for archive in (data_dir() / "updates").glob("*.tar.gz"):
+            archive.unlink()
+    if not args.no_menu:
+        installer.add_to_menu(prefix)
+    installer.pull_guacd()
+    if source:
+        installer.import_source(prefix, source)
+    print(f"Installed IguanaXterm {version(prefix)} in {prefix}"
+          + ("." if args.no_menu else "; it is in the application menu."))
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    command, *rest = argv or [""]
+    if command == "helper":
+        return helper(json.loads(Path(rest[0]).read_text(encoding="utf-8")))
+    if command == "install":
+        return install_package(rest)
+    try:
+        if command == "check":
+            release = updater.available(version(PREFIX))
+            answer = {"version": release and release["version"], "current": version(PREFIX)}
+        elif command == "prepare":
+            answer = prepare()
+        elif command == "hand-over":
+            answer = hand_over(int(rest[0]), rest[1:])
+        else:
+            sys.exit(__doc__)
+    except (UpdateError, OSError) as exc:
+        answer = {"error": str(exc)}
+    print(json.dumps(answer))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

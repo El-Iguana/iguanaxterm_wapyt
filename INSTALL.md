@@ -807,11 +807,23 @@ message box and the Start-menu shortcuts.
 IguanaXterm in a window of its own, for **you, on this computer only**. No
 administrator rights, and nothing keeps running after you close it.
 
-**Needs:** `git`, [uv](https://docs.astral.sh/uv/) and `npm` (with Homebrew:
-`brew install uv node`). **RDP sites also need Podman**; without it everything
+**Get it** (from 2.8.0, 64-bit Intel or AMD): download
+`IguanaXterm-<version>-linux-x86_64.tar.gz` from the
+[releases](https://github.com/El-Iguana/iguanaxterm_wapyt/releases), then:
+
+```sh
+tar -xf IguanaXterm-*-linux-x86_64.tar.gz
+IguanaXterm-*/install.sh
+```
+
+It brings its own Python and downloads Electron, which is signed like
+everything else here. **RDP sites also need Podman**; without it everything
 else works and RDP is not offered. (Docker is not used here. To use a guacd of
 your own instead, set `GANXTERM_GUACD=host:port`; `GANXTERM_GUACD=` turns RDP
 off.)
+
+**From the source** instead: with `git`, [uv](https://docs.astral.sh/uv/) and
+`npm` (with Homebrew: `brew install uv node`),
 
 ```sh
 git clone https://github.com/El-Iguana/iguanaxterm_wapyt.git
@@ -819,13 +831,18 @@ cd iguanaxterm_wapyt
 desktop/install.sh
 ```
 
+If the window doesn't open on **Ubuntu 23.10 or later**, that is Ubuntu keeping
+Chromium's sandbox from starting:
+`sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0` allows it until the
+next restart.
+
 **IguanaXterm** is then in the application menu. The first time, sign in as
 **`admin`** with password **`change_me`**; it asks you to choose your own.
 
 **What it does:**
 
 - Installs to `~/.local/lib/iguanaxterm` with its own Python and Electron,
-  about 400 MB. The cloned folder can be changed or deleted afterwards.
+  about 400 MB. The folder you installed from can be changed or deleted afterwards.
 - Opening the window starts a server on a free port of 127.0.0.1 and, for RDP, a
   `guacd` container that also listens on 127.0.0.1 only. Closing the
   window stops both.
@@ -835,7 +852,8 @@ desktop/install.sh
 - Folders saved on the "server" go to `~/Downloads/IguanaXterm`.
 
 **Start with a server's accounts and sites.** This works once, while the local
-install has no data of its own. Stop the server container first:
+install has no data of its own. Stop the server container first (the package's
+`install.sh` takes the same options):
 
 ```sh
 desktop/install.sh --import iguanaxterm-data       # a Podman volume
@@ -852,8 +870,20 @@ local install's `secret.key`.
 `{"url": "..."}` in `~/.config/IguanaXterm/config.json`. It then starts nothing
 here, and says so if that server does not answer. `--local` overrides this.
 
-**Update:** quit IguanaXterm, `git pull`, run `desktop/install.sh` again.
-**Uninstall:** `desktop/install.sh --uninstall`. Your data is kept.
+**Update** (from 2.8.0): when a newer version is out, **About** has **Update
+now…**. It says how many connections will close and does nothing until you
+choose **Update now**. Then it downloads the new version, checks that it is
+signed by this project, quits, backs up your data and starts the new one. If
+that doesn't start, the old one is put back with your data as it was. The last
+three backups are in `~/.local/share/iguanaxterm/backups`, and
+`logs/update.log` beside them says what happened. It never updates by itself,
+and `GANXTERM_UPDATE_CHECK=off` turns it off along with the check for new
+versions. By hand, or from an older version: quit IguanaXterm and run the new
+package's `install.sh`, or `git pull` and `desktop/install.sh`.
+
+**Uninstall:** delete `~/.local/lib/iguanaxterm` and
+`~/.local/share/applications/iguanaxterm.desktop`, or run
+`desktop/install.sh --uninstall` from the source. Your data is kept.
 
 **Forgot the password?**
 
@@ -863,4 +893,6 @@ GANXTERM_DATA_DIR=~/.local/share/iguanaxterm .venv/bin/python manage.py reset-pa
 ```
 
 **Tested:** on Bazzite (Fedora, Podman): install, import, update, uninstall,
-and `tests/smoke/desktop_smoke.py` against the installed copy.
+and `tests/smoke/desktop_smoke.py` against the installed copy. Every release's
+package is installed on a GitHub Actions Ubuntu runner, where it updates itself
+and goes back from a broken version.

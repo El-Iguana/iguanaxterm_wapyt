@@ -76,7 +76,9 @@ if [ -z "$ENGINE" ]; then
   done
   [ -n "$ENGINE" ] || die "no container named $NAME in Docker or Podman (as this user)"
 fi
-inspect() { "$ENGINE" container inspect --format "$1" "$NAME"; }
+# Without the lock (9, below): a container's own processes would keep it held.
+engine() { "$ENGINE" "$@" 9<&-; }
+inspect() { engine container inspect --format "$1" "$NAME"; }
 label() { inspect "{{with index .Config.Labels \"$1\"}}{{.}}{{end}}"; }
 
 [ "$(inspect '{{.State.Running}}')" = true ] || die "$NAME isn't running; start it first"
@@ -89,7 +91,7 @@ FILES="$(label com.docker.compose.project.config_files)"
 
 # A throwaway container of the running version: its Python has the libraries,
 # so the host needs none. No network, and the data only where it is mounted.
-tool() { "$ENGINE" run --rm -i --sig-proxy=false --network none --security-opt label=disable "$@"; }
+tool() { engine run --rm -i --sig-proxy=false --network none --security-opt label=disable "$@"; }
 
 CURRENT="$(tool --entrypoint python "$OLD_IMAGE" -c \
   'import sys; sys.path.insert(0, "appcode"); from services.about import VERSION; print(VERSION)' </dev/null)" \
@@ -117,11 +119,11 @@ finish() {
   set -m
   case "$STAGE" in
     stopped) say "Nothing was changed; starting IguanaXterm $CURRENT again"
-             "$ENGINE" start "$NAME" >/dev/null </dev/null & wait $! ;;
+             engine start "$NAME" >/dev/null </dev/null & wait $! ;;
     swapped) roll_back </dev/null & wait $!; [ "$status" -ne 0 ] || status=1 ;;
   esac
   rm -rf "$WORK"
-  [ -z "$LOCK" ] || rm -f "$LOCK"
+  [ -z "$LOCK" ] || rmdir "$LOCK"
   exit "$status"
 }
 trap finish EXIT
@@ -180,7 +182,7 @@ compose() (
   args=()
   for file in $FILES; do args+=(-f "$file"); done
   unset IFS
-  "$ENGINE" compose -p "$PROJECT" "${args[@]}" "$@"
+  engine compose -p "$PROJECT" "${args[@]}" "$@"
 )
 # The name compose starts the app from. The new image gets this name, so the
 # compose file doesn't change, and neither does "up -d --build".
@@ -189,38 +191,22 @@ IMAGE="$(compose config --images "$SERVICE" 2>/dev/null | head -1)"
 case "$IMAGE" in *@*) die "the compose file pins IguanaXterm by digest ($IMAGE); give it a tag instead" ;; esac
 
 # One update at a time: a timer's may be waiting out its notice.
-# The file appears with the process number already in it, or not at all.
-MINE="$FOLDER/.update.lock.$$"
-ours() {   # whether process $1 is an update, whoever runs it
-  if ps -p $$ -o args= >/dev/null 2>&1; then
-    case "$(ps -p "$1" -o args= 2>/dev/null || true)" in *update.sh*) return 0 ;; *) return 1 ;; esac
-  fi
-  kill -0 "$1" 2>/dev/null   # a ps without -p: any live process counts
-}
-echo $$ > "$MINE" || die "can't write to $FOLDER"
-if ! ln "$MINE" "$FOLDER/.update.lock" 2>/dev/null; then
-  OWNER="$(cat "$FOLDER/.update.lock" 2>/dev/null || true)"
-  if [ -n "$OWNER" ] && ours "$OWNER"; then
-    rm -f "$MINE"; die "another update is running (process $OWNER)"
-  fi
-  # Left by one that was killed. Moved away first: only one run can do that.
-  mv "$FOLDER/.update.lock" "$MINE.old" 2>/dev/null || true
-  if [ "$(cat "$MINE.old" 2>/dev/null || true)" != "$OWNER" ]; then
-    mv "$MINE.old" "$FOLDER/.update.lock"   # someone else's new one, after all
-  fi
-  rm -f "$MINE.old"
-  ln "$MINE" "$FOLDER/.update.lock" 2>/dev/null \
-    || { rm -f "$MINE"; die "another update has just started"; }
+# The system lets go of the lock when this script ends, however it ends.
+if command -v flock >/dev/null; then
+  exec 9< "$FOLDER"
+  flock -n 9 || die "another update is running"
+else   # macOS
+  mkdir "$FOLDER/.update.lock" 2>/dev/null \
+    || die "another update is running (if not, delete $FOLDER/.update.lock)"
+  LOCK="$FOLDER/.update.lock"
 fi
-rm -f "$MINE"
-LOCK="$FOLDER/.update.lock"
 
 # guacd: what the compose file itself names (empty: this install has none), and
 # what is running now, for going back.
 GUACD="$(GANXTERM_GUACD_IMAGE='' compose config --images 2>/dev/null | grep guacamole/guacd || true)"
-OLD_GUACD="$("$ENGINE" ps -a --filter "label=com.docker.compose.project=$PROJECT" \
+OLD_GUACD="$(engine ps -a --filter "label=com.docker.compose.project=$PROJECT" \
   --filter label=com.docker.compose.service=guacd --format '{{.Names}}' | head -1)"
-[ -z "$OLD_GUACD" ] || OLD_GUACD="$("$ENGINE" container inspect --format '{{.Config.Image}}' "$OLD_GUACD")"
+[ -z "$OLD_GUACD" ] || OLD_GUACD="$(engine container inspect --format '{{.Config.Image}}' "$OLD_GUACD")"
 ENV_FILE="$FOLDER/.env"
 [ ! -L "$ENV_FILE" ] || ENV_FILE="$(readlink -f "$ENV_FILE")"
 # What .env has to say for guacd $1: nothing if the compose file names it itself.
@@ -255,21 +241,21 @@ fi
 
 say "Downloading $NEW_IMAGE"
 # IX_PULL_OPTIONS: for the test's registry, which has no TLS.
-"$ENGINE" pull -q ${IX_PULL_OPTIONS:-} "$NEW_IMAGE" >/dev/null || die "the download failed; nothing was changed"
+engine pull -q ${IX_PULL_OPTIONS:-} "$NEW_IMAGE" >/dev/null || die "the download failed; nothing was changed"
 # By the name compose will ask for, which need not be the running one.
 if [ -n "$GUACD" ]; then
   [ "${GUACD##*@}" = "${NEW_GUACD##*@}" ] && WANTED="$GUACD" || WANTED="$NEW_GUACD"
-  if ! "$ENGINE" image inspect "$WANTED" >/dev/null 2>&1; then
+  if ! engine image inspect "$WANTED" >/dev/null 2>&1; then
     say "Downloading $WANTED"
-    "$ENGINE" pull -q ${IX_PULL_OPTIONS:-} "$WANTED" >/dev/null || die "the download failed; nothing was changed"
+    engine pull -q ${IX_PULL_OPTIONS:-} "$WANTED" >/dev/null || die "the download failed; nothing was changed"
   fi
 fi
 
 if [ "$NOTICE" -gt 0 ]; then
   say "Telling everyone, then waiting $NOTICE minutes"
-  "$ENGINE" exec "$NAME" python manage.py notice "Updating to version $LATEST." --in "$NOTICE" \
+  engine exec "$NAME" python manage.py notice "Updating to version $LATEST." --in "$NOTICE" \
     || die "couldn't post the notice (needs 2.8.0 or later running); nothing was changed"
-  sleep $((NOTICE * 60))
+  sleep $((NOTICE * 60)) 9<&-
 fi
 [ "$(inspect '{{.Image}}')" = "$OLD_IMAGE" ] || die "$NAME was replaced in the meantime; run this again"
 
@@ -280,7 +266,7 @@ STAMP="$NAME-$CURRENT-$(date +%Y%m%d-%H%M%S)"
 BACKUP="$BACKUPS/$STAMP.tar"
 say "Stopping IguanaXterm $CURRENT and backing up to $BACKUP"
 STAGE=stopped
-"$ENGINE" stop -t 20 "$NAME" >/dev/null
+engine stop -t 20 "$NAME" >/dev/null
 # Not downloads/: people's saved folders can be huge, and no update touches them.
 if ! tool --user 0 --entrypoint tar -v "$DATA:/data:ro" "$OLD_IMAGE" \
     --numeric-owner --exclude=./downloads --exclude=./.restore -C /data -cf - . </dev/null > "$BACKUP" \
@@ -307,10 +293,10 @@ fi
 answers() {
   waited=0
   while [ "$waited" -lt "$TIMEOUT" ]; do
-    if [ "$("$ENGINE" exec "$NAME" python -c \
+    if [ "$(engine exec "$NAME" python -c \
         'import sys; sys.path.insert(0, "appcode"); from services.about import VERSION; print(VERSION)' \
         2>/dev/null </dev/null)" = "$1" ] \
-      && "$ENGINE" exec "$NAME" python manage.py health >/dev/null 2>&1 </dev/null; then
+      && engine exec "$NAME" python manage.py health >/dev/null 2>&1 </dev/null; then
       return 0
     fi
     sleep 2; waited=$((waited + 2))
@@ -324,7 +310,7 @@ prune() {
       substr($0, length(prefix) + 1) ~ /^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+-[0-9]+\.tar$/ { sub(/\.tar$/, ""); print }' \
     | tail -n +$((KEEP + 1)) | while read -r old; do
     rm -f "$BACKUPS/$old.tar"
-    "$ENGINE" rmi "iguanaxterm-backup:$old" >/dev/null 2>&1 </dev/null || true
+    engine rmi "iguanaxterm-backup:$old" >/dev/null 2>&1 </dev/null || true
   done
 }
 
@@ -332,8 +318,8 @@ roll_back() {
   # Not when it was only interrupted: a timer should then try again.
   [ "$BROKEN" = no ] || echo "$LATEST" > "$FAILED"
   say "Going back to IguanaXterm $CURRENT"
-  "$ENGINE" logs --tail 20 "$NAME" 2>&1 | sed 's/^/    /' || true
-  "$ENGINE" stop -t 20 "$NAME" >/dev/null 2>&1 || true
+  engine logs --tail 20 "$NAME" 2>&1 | sed 's/^/    /' || true
+  engine stop -t 20 "$NAME" >/dev/null 2>&1 || true
   # Unpacked beside the database first, so it is only removed once its
   # replacement is there in full.
   if tool --user 0 --entrypoint python -v "$DATA:/data" "$OLD_IMAGE" -c '
@@ -363,7 +349,7 @@ try:
 finally:
     shutil.rmtree(".restore", ignore_errors=True)
 ' < "$BACKUP" \
-    && "$ENGINE" tag "$OLD_IMAGE" "$IMAGE" \
+    && engine tag "$OLD_IMAGE" "$IMAGE" \
     && set_guacd "${OLD_GUACD:-$GUACD}" \
     && compose up -d --no-build --pull never >/dev/null 2>&1 \
     && answers "$CURRENT"; then
@@ -376,9 +362,9 @@ finally:
 }
 
 say "Starting IguanaXterm $LATEST"
-"$ENGINE" tag "$OLD_IMAGE" "iguanaxterm-backup:$STAMP"
+engine tag "$OLD_IMAGE" "iguanaxterm-backup:$STAMP"
 STAGE=swapped
-"$ENGINE" tag "$NEW_IMAGE" "$IMAGE"
+engine tag "$NEW_IMAGE" "$IMAGE"
 set_guacd "$NEW_GUACD"
 compose up -d --no-build --pull never >"$WORK/up" 2>&1 || { BROKEN=yes; cat "$WORK/up" >&2; die "$LATEST didn't start"; }
 answers "$LATEST" || { BROKEN=yes; die "$LATEST didn't answer within $TIMEOUT seconds"; }

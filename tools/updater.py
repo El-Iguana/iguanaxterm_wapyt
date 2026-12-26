@@ -207,6 +207,12 @@ def prepare(release: dict, current: str, data: Path) -> dict:
 def hand_over(plan: dict, wait_for: list[int]) -> None:
     """Start the helper. IguanaXterm must now quit; it waits for ``wait_for``."""
     data = Path(plan["data"])
+    try:
+        busy = helper_running(json.loads(pending_file(data).read_text(encoding="utf-8")))
+    except (OSError, ValueError, KeyError):
+        busy = False
+    if busy:
+        raise UpdateError("IguanaXterm is being updated already. It opens by itself when that is done.")
     for old in (data / "updates").glob("helper*"):
         shutil.rmtree(old, ignore_errors=True)
     # A folder of its own: an earlier helper may still be showing its message.
@@ -217,12 +223,14 @@ def hand_over(plan: dict, wait_for: list[int]) -> None:
     shutil.copy2(__file__, helper / "updater.py")
     (helper / "plan.json").write_text(json.dumps({**plan, "wait_for": wait_for}), encoding="utf-8")
     with open(data / "logs" / "update.log", "w", encoding="utf-8") as log:
-        subprocess.Popen(
+        started = subprocess.Popen(
             [str(helper / "python.exe"), str(helper / "updater.py"), str(helper / "plan.json")],
             cwd=str(helper), stdin=subprocess.DEVNULL, stdout=log, stderr=log,
             env={**os.environ, "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1"},
             creationflags=NO_WINDOW | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
         )
+    # Before it gets to it itself, so that no second one starts meanwhile.
+    attempt(lambda: note(plan, pid=started.pid))
 
 
 # ── after: the helper ─────────────────────────────────────────────────────────

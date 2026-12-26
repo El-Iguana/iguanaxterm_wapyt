@@ -7,6 +7,7 @@ import hashlib
 import http.server
 import importlib.util
 import json
+import os
 import sqlite3
 import sys
 import threading
@@ -391,3 +392,11 @@ def test_a_copy_that_fails_gives_its_room_back(updater, tmp_path, monkeypatch):
     with pytest.raises(OSError, match="No space"):
         updater._copy(tmp_path / "a", tmp_path / "b")
     assert [p.name for p in tmp_path.iterdir()] == ["a"]
+
+
+def test_a_second_helper_never_starts(updater, data, plan, monkeypatch):
+    updater.note(plan)
+    monkeypatch.setattr(updater, "helper_running", lambda found: found["pid"] == os.getpid())
+    monkeypatch.setattr(updater.subprocess, "Popen", lambda *_a, **_k: pytest.fail("started"))
+    with pytest.raises(updater.UpdateError, match="updated already"):
+        updater.hand_over(plan, [])

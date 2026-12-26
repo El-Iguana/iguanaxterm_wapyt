@@ -261,15 +261,7 @@ function stopServer() {
 
 async function startLocal() {
   const data = dataDir();
-  const update = readyFile ? null : pendingUpdate();
-  if (update === "running") {
-    const message = "IguanaXterm is being updated. It opens by itself when that is done.";
-    console.error(message);
-    app.releaseSingleInstanceLock();  // the new version is about to need it
-    await dialog.showMessageBox({ type: "info", title: "IguanaXterm", message });
-    return null;
-  }
-  cutOff = update === "cut off";
+  cutOff = !readyFile && pendingUpdate() === "cut off";
   const firstRun = !fs.existsSync(path.join(data, "iguanaxterm.db"));
   const port = await freePort();
   origin = `http://${LOCAL_HOST}:${port}`;
@@ -523,7 +515,7 @@ function createWindow(url, title) {
 // doesn't work. Someone who opened IguanaXterm at that moment has the lock
 // until their copy has seen that an update is running, so wait for it.
 async function onlyInstance() {
-  for (let tries = readyFile ? 100 : 1; !app.requestSingleInstanceLock(); tries--) {
+  for (let tries = readyFile ? 100 : 1; !app.requestSingleInstanceLock({ updater: Boolean(readyFile) }); tries--) {
     if (tries <= 1) return false;
     await new Promise((resolve) => setTimeout(resolve, 300));
   }
@@ -535,8 +527,8 @@ onlyInstance().then((only) => {
     app.quit();
     return;
   }
-  app.on("second-instance", () => {
-    if (win) {
+  app.on("second-instance", (_event, _argv, _folder, from) => {
+    if (win && !from?.updater) {
       if (win.isMinimized()) win.restore();
       win.focus();
     }
@@ -545,6 +537,14 @@ onlyInstance().then((only) => {
   app.whenReady().then(async () => {
     Menu.setApplicationMenu(null);
     try {
+      if (!readyFile && pendingUpdate() === "running") {   // also when opening a server's address
+        const message = "IguanaXterm is being updated. It opens by itself when that is done.";
+        console.error(message);
+        app.releaseSingleInstanceLock();  // the new version is about to need it
+        await dialog.showMessageBox({ type: "info", title: "IguanaXterm", message });
+        app.quit();
+        return;
+      }
       const wanted = configuredUrl();
       if (wanted) {
         const { origin, host } = new URL(wanted);
@@ -563,9 +563,7 @@ onlyInstance().then((only) => {
         createWindow(wanted, `IguanaXterm (${host})`);
         return;
       }
-      const started = await startLocal();
-      if (!started) { app.quit(); return; }
-      const { url, firstRun } = started;
+      const { url, firstRun } = await startLocal();
       createWindow(url, "IguanaXterm");
       if (readyFile) reportReady().catch((error) => console.error(error));
       if (firstRun) {

@@ -332,7 +332,7 @@ def undo_interrupted_update() -> bool:
         return False
     try:
         updater.hand_over({**plan, "undo": True}, [os.getpid()])
-    except OSError as exc:
+    except (OSError, updater.UpdateError) as exc:
         message(f"Going back couldn't start ({exc}). Nothing was changed.", error=True)
     return True
 

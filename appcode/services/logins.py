@@ -174,13 +174,17 @@ def was_refused(profile: dict, exc: BaseException) -> bool:
         return False
     kind = profile.get("type")
     if kind in ("ssh", "sftp"):
-        refused = isinstance(exc, paramiko.AuthenticationException)
+        # Paramiko also raises it when the server stalls or hangs up meanwhile.
+        refused = isinstance(exc, paramiko.AuthenticationException) and not any(
+            words in str(exc) for words in ("timeout", "transport shut down", "saw EOF"))
     elif kind == "ftp":
         refused = isinstance(exc, FTPLoginRefused)
     elif kind == "vnc":
         refused = isinstance(exc, LoginRefused)
     else:
-        refused = isinstance(exc, GuacdError) and exc.code == "769" and not _own_gateway(profile)
+        # guacd uses the same code for "Security negotiation failed".
+        refused = (isinstance(exc, GuacdError) and exc.code == "769"
+                   and "negotiation" not in exc.message and not _own_gateway(profile))
     if refused:
         _mark_refused(profile["login_user"], profile["id"], profile["login_stamp"])
     return refused

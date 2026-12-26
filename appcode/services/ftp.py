@@ -252,6 +252,7 @@ class FTPFiles:
         password: str,
         pin: str = "",
         on_learn_pin: Optional[Callable[[str], None]] = None,
+        on_refused: Optional[Callable[[Exception], object]] = None,
     ) -> None:
         self._host = host
         self._port = int(port or 21)
@@ -259,6 +260,7 @@ class FTPFiles:
         self._password = password or ""
         self._pin = pin or ""
         self._on_learn_pin = on_learn_pin
+        self._on_refused = on_refused
         self.secure = False
         self._busy = threading.Lock()
         self._ftp: Optional[ftplib.FTP] = None
@@ -286,7 +288,15 @@ class FTPFiles:
                 ftp.prot_p()  # encrypt the data connections too
         except ftplib.error_perm as exc:
             ftp.close()
-            raise FTPLoginRefused(f"FTP login refused: {exc}") from exc
+            if not str(exc).startswith("530"):   # PROT P, say: not about who it is
+                raise FTPUnavailable(f"The FTP server refused: {exc}") from exc
+            # Also when dialling again after a drop: the pool must let go of
+            # this client, or every click tries the same login again.
+            self.closed = True
+            refused = FTPLoginRefused(f"FTP login refused: {exc}")
+            if self._on_refused is not None:
+                self._on_refused(refused)
+            raise refused from exc
         except BaseException:
             ftp.close()
             raise
@@ -610,7 +620,8 @@ class _TransferHandle:
             pass
 
 
-def connect(session: dict, on_learn_host_key: Optional[Callable[[str], None]] = None) -> FTPFiles:
+def connect(session: dict, on_learn_host_key: Optional[Callable[[str], None]] = None,
+            on_refused: Optional[Callable[[Exception], object]] = None) -> FTPFiles:
     return FTPFiles(
         host=session.get("host", ""),
         port=int(session.get("port") or 21),
@@ -618,4 +629,5 @@ def connect(session: dict, on_learn_host_key: Optional[Callable[[str], None]] = 
         password=session.get("password") or "",
         pin=session.get("host_key") or "",
         on_learn_pin=on_learn_host_key,
+        on_refused=on_refused,
     )

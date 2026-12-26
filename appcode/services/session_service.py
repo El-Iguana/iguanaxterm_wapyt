@@ -432,13 +432,6 @@ class SessionService:
                     values,
                 )
                 new_id = int(session_id)
-                # Cached channels were dialled with the old host, port and
-                # credentials. Without this they keep serving the file browser
-                # and transfers until they sit idle for five minutes.
-                from services.pool import sftp_pool, transfer_pool
-
-                sftp_pool.close(new_id)
-                transfer_pool.close(new_id)
                 logins.prune(conn)
                 started_asking = asks and not owned["own_login"]
             else:
@@ -461,6 +454,15 @@ class SessionService:
                 )
                 new_id = cursor.lastrowid
                 started_asking = False
+        if session_id:
+            # Cached channels were dialled with the old host, port and
+            # credentials. Without this they keep serving the file browser
+            # and transfers until they sit idle for five minutes. After the
+            # commit, or a dial meanwhile could still read the old row.
+            from services.pool import sftp_pool, transfer_pool
+
+            sftp_pool.close(new_id)
+            transfer_pool.close(new_id)
         if started_asking:
             # Whoever is on with the owner's login now needs their own.
             from services.live import close_shared

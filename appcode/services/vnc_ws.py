@@ -31,7 +31,7 @@ from services import rfb
 from services import ssh as ssh_helpers
 from services.auth import current_user_id
 from services import live, logins
-from services.access import host_key_message, pin_host_key, resolve_site
+from services.access import host_key_message, no_longer, pin_host_key, resolve_site
 from services.paths import LOGIN_NEEDED, LOGIN_REFUSED, session_caps
 from services.terminal_ws import CLOSE_FORBIDDEN, CLOSE_NOT_FOUND, CLOSE_UNAUTHENTICATED, _same_origin
 
@@ -211,6 +211,10 @@ async def desktop(websocket: WebSocket, session_id: int) -> None:
     )
 
     try:
+        reason = no_longer(profile, user_id)
+        if reason:   # taken away while it was connecting
+            await _revoke(reason)
+            return
         if inbox.buffer:   # anything noVNC sent right behind its security choice
             await loop.run_in_executor(None, target.stream.sendall, inbox.buffer)
         while True:

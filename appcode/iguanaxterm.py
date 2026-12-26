@@ -1206,10 +1206,13 @@ class IguanaXterm(MainWindow):
         ):
             return
 
+        js.window.IxSignIn.leaving = True
         try:
             await LoginService().signing_out_async()
         except Exception:
             pass   # the login may have expired; those logins expire too
+        finally:
+            js.window.IxSignIn.leaving = False
         application = str(js.window.location.pathname).strip("/").split("/")[0]
         options = js.Object.new()
         options.method = "POST"
@@ -3259,6 +3262,9 @@ class IguanaXterm(MainWindow):
     def _queue_finish(
         self, tab_id: str, transfer_id: str, state: str, detail: str = ""
     ) -> None:
+        if state == "failed" and tab_id in self._sftp_tabs and any(
+                said in detail for said in (LOGIN_NEEDED, LOGIN_REFUSED)):
+            _spawn(self._ask_login(self._sftp_tabs[tab_id]["session_id"]), "own login")
         row = js.document.getElementById(f"{tab_id}-{transfer_id}")
         if row:
             row.dataset.state = state

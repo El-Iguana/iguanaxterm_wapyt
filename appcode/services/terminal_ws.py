@@ -28,7 +28,7 @@ from services import ssh as ssh_helpers
 from services import telnet as telnet_proto
 from services.auth import current_user_id
 from services import live, logins
-from services.access import host_key_message, pin_host_key, resolve_site
+from services.access import host_key_message, no_longer, pin_host_key, resolve_site
 from services.paths import LOGIN_NEEDED, LOGIN_REFUSED, session_caps
 
 logger = logging.getLogger("iguanaxterm.terminal")
@@ -114,6 +114,10 @@ async def terminal(websocket: WebSocket, session_id: int) -> None:
         lambda reason: asyncio.run_coroutine_threadsafe(_revoke(websocket, reason), loop),
     )
     try:
+        reason = no_longer(profile, user_id)
+        if reason:
+            await _revoke(websocket, reason)
+            return
         if profile.get("type") == "telnet":
             await _relay_telnet(websocket, profile)
         else:

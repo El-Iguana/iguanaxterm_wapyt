@@ -36,7 +36,9 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from services import drive, guac, guacd, live, logins, rdp_cert
 from services import ssh as ssh_helpers
-from services.access import host_key_message, pin_gateway_key, pin_host_key, resolve_site
+from services.access import (
+    host_key_message, no_longer, pin_gateway_key, pin_host_key, resolve_site,
+)
 from services.auth import current_user_id
 from services.paths import (
     LOGIN_NEEDED, LOGIN_REFUSED, RDP_EFFECTS, RDP_PERFORMANCE, rdp_look, session_caps,
@@ -127,6 +129,9 @@ def guacd_params(profile: dict, hostname: str, port: int) -> dict:
     """The connect parameters, minus the certificate ones."""
     options = rdp_options(profile)
     username, domain = split_login(profile.get("username") or "", options["domain"])
+    if profile.get("login_stamp") and "\\" in profile["username"]:
+        # Their own login (#43): the domain they typed, the site's is a default.
+        domain = profile["username"].partition("\\")[0]
     look = rdp_look(options)
     params = {
         "hostname": hostname,
@@ -581,8 +586,11 @@ async def desktop(websocket: WebSocket, session_id: int) -> None:
             pass
         _close_upstream()
 
+    # Through _readable too: a refused login can come right behind "ready".
+    first = "".join(_readable(raw, elements, gateway, profile)
+                    for raw, elements in guac.Splitter().feed("".join(trailing)))
     try:
-        await websocket.send_text(guac.tunnel_uuid(str(uuid.uuid4())) + "".join(trailing))
+        await websocket.send_text(guac.tunnel_uuid(str(uuid.uuid4())) + first)
     except Exception:
         _close_upstream()
         return
@@ -634,6 +642,10 @@ async def desktop(websocket: WebSocket, session_id: int) -> None:
     inbound = guac.Splitter()
     last_nop = 0.0
     try:
+        reason = no_longer(profile, user_id)
+        if reason:   # taken away while it was connecting
+            await _revoke(reason)
+            return
         while True:
             message = await websocket.receive_text()
             outgoing = []

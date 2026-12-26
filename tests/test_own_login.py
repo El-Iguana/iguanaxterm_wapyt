@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import time
 
 import paramiko
 import pytest
@@ -167,6 +168,11 @@ def test_what_counts_as_refused(shared):
     base = {"id": ids["pam-ssh"], "login_user": ids["ula"], "login_stamp": "x", "options": "{}"}
     for kind, yes, no in (
         ("sftp", ssh_no, paramiko.SSHException("banner")),
+        ("ssh", ssh_no, paramiko.AuthenticationException("Authentication timeout.")),
+        ("ssh", ssh_no, paramiko.AuthenticationException(
+            "Authentication failed: transport shut down or saw EOF")),
+        ("rdp", GuacdError("no", "769"),
+         GuacdError("Security negotiation failed (wrong security type?)", "769")),
         ("ftp", FTPLoginRefused("530"), FTPUnavailable("down")),
         ("vnc", LoginRefused("no"), ssh_no),               # the owner's tunnel, not them
         ("rdp", GuacdError("no", "769"), GuacdError("no", "519")),
@@ -278,3 +284,97 @@ def test_rdp_says_so_too(shared):
     assert LOGIN_REFUSED in rdp_ws._readable("", said, "", profile)
     assert LOGIN_REFUSED not in rdp_ws._readable("", said, "", {**profile, "login_stamp": ""})
     assert guac.encode("error", LOGIN_REFUSED, "769") == rdp_ws._readable("", said, "", profile)
+
+
+def test_what_was_connecting_when_it_changed_doesnt_stay(shared, monkeypatch):
+    from services import pool
+    from services.access import no_longer, resolve_site
+    from services.paths import LOGIN_NEEDED
+    from services.site_list_service import SiteListService
+
+    _db, ids = shared
+    edit(ids, "pam-ssh", own_login=False)
+    as_owner, _access = opened(ids, "pam-ssh")
+    assert no_longer(as_owner, ids["ula"]) == ""
+
+    class Client:
+        closed = False
+
+        def open_sftp(self):
+            edit(ids, "pam-ssh", own_login=True)      # just as it gets through
+            return self
+
+        def close(self):
+            self.closed = True
+
+    client = Client()
+    monkeypatch.setattr(pool, "_dial", lambda *_args: client)
+    channels = pool.SFTPPool()
+    with pytest.raises(PermissionError, match=LOGIN_NEEDED):
+        channels.acquire(ids["ula"], ids["pam-ssh"], as_owner)
+    assert client.closed and not channels.keys()
+    assert no_longer(as_owner, ids["ula"]) == LOGIN_NEEDED
+    assert no_longer(resolve_site(ids["pam-ssh"], ids["pam"])[0], ids["pam"]) == ""
+    mine(ids).save(ids["pam-ssh"], "ula", "pw")
+    own, _access = opened(ids, "pam-ssh")
+    assert no_longer(own, ids["ula"], files=True) == ""
+    svc(SiteListService, ids["pam"], "power").set_members(ids["list"], [])
+    assert "removed" in no_longer(own, ids["ula"])
+
+
+def test_saving_a_login_lets_a_transfer_finish(monkeypatch):
+    from services import pool
+
+    monkeypatch.setattr(pool, "_DISCARD_GRACE_SECONDS", 0)
+    closed = []
+    client = type("C", (), {"close": lambda self: closed.append(1)})()
+    channels = pool.SFTPPool()
+    conn = channels._connections[(1, 2)] = pool._PooledConnection(client, None)
+    channels.retain(1, 2)
+    with conn.lock:
+        channels.retire(1, 2)
+        assert not channels.keys() and channels._refs == {(1, 2): 1}
+        time.sleep(0.2)
+        assert not closed
+    for _ in range(50):
+        if closed:
+            break
+        time.sleep(0.05)
+    assert closed
+
+
+def test_a_persons_own_domain_wins():
+    from services.rdp_ws import guacd_params
+
+    site = {"username": "PARTNER\\ula", "options": '{"domain": "CORP"}'}
+    assert guacd_params(site, "h", 3389)["domain"] == "CORP"
+    own = guacd_params({**site, "login_stamp": "x"}, "h", 3389)
+    assert (own["username"], own["domain"]) == ("ula", "PARTNER")
+    assert guacd_params({**site, "username": "ula", "login_stamp": "x"}, "h", 3389)["domain"] == "CORP"
+
+
+def test_ftp_says_what_was_refused(monkeypatch):
+    import ftplib
+
+    from services import ftp
+
+    said = {}
+
+    class Server(ftp._FTPS):
+        def connect(self, *_args, **_kwargs):
+            pass
+
+        def login(self, *_args, **_kwargs):
+            raise ftplib.error_perm(said["reply"])
+
+    monkeypatch.setattr(ftp, "_FTPS", Server)
+    monkeypatch.setattr(ftp.FTPFiles, "_secure", lambda self, _ftp: None)
+    refused = []
+    site = {"host": "h", "username": "u", "password": "p"}
+    said["reply"] = "530 Login incorrect."
+    with pytest.raises(ftp.FTPLoginRefused):
+        ftp.connect(site, on_refused=refused.append)
+    said["reply"] = "536 Unsupported protection level."
+    with pytest.raises(ftp.FTPUnavailable) as caught:
+        ftp.connect(site, on_refused=refused.append)
+    assert not isinstance(caught.value, ftp.FTPLoginRefused) and len(refused) == 1

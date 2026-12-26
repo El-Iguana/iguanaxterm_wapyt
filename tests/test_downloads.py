@@ -69,6 +69,7 @@ def ftp_profile(tmp_path, monkeypatch):
     profile = {"id": 9, "type": "ftp", "host": "127.0.0.1", "port": server.address[1],
                "username": "u", "password": "p", "host_key": ""}
     monkeypatch.setattr(download_jobs, "resolve_files", lambda sid, uid: (profile, ""))
+    monkeypatch.setattr("services.pool.no_longer", lambda *_args, **_kwargs: "")   # no database here
     yield remote
     from services.pool import transfer_pool
 

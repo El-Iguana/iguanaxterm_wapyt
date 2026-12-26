@@ -24,7 +24,7 @@ import paramiko
 from services import ftp as ftp_helpers
 from services import logins
 from services import ssh as ssh_helpers
-from services.access import pin_host_key
+from services.access import no_longer, pin_host_key
 from services.paths import LOGIN_REFUSED
 
 
@@ -135,6 +135,10 @@ class SFTPPool:
             conn = _PooledConnection(client, client.open_sftp())
             with self._guard:
                 self._connections[key] = conn
+            reason = no_longer(session, user_id, files=True)
+            if reason:   # taken away while it was dialling
+                self.close_for(user_id, session_id)
+                raise PermissionError(reason)
             return conn
 
     def retain(self, user_id: int, session_id: int) -> int:
@@ -192,6 +196,28 @@ class SFTPPool:
             except Exception:
                 pass
 
+        timer = threading.Timer(_DISCARD_GRACE_SECONDS, _close)
+        timer.daemon = True
+        timer.start()
+
+    def retire(self, user_id: int, session_id: int) -> None:
+        """
+        Dial afresh from now on, but let a transfer that is running finish.
+        Holds are left alone, as in :meth:`discard`.
+        """
+        with self._guard:
+            conn = self._connections.pop((int(user_id), int(session_id)), None)
+        if conn is None:
+            return
+
+        def _close() -> None:
+            with conn.lock:
+                try:
+                    conn.client.close()
+                except Exception:
+                    pass
+
+        # The wait is for a caller that has the connection but not its lock yet.
         timer = threading.Timer(_DISCARD_GRACE_SECONDS, _close)
         timer.daemon = True
         timer.start()
@@ -262,7 +288,9 @@ def _dial_protocol(session: dict, session_id: int, user_id: int):
     so nothing past this point needs to know which one it got.
     """
     if session.get("type") == "ftp":
-        return ftp_helpers.connect(session, on_learn_host_key=pin_host_key(session_id))
+        return ftp_helpers.connect(
+            session, on_learn_host_key=pin_host_key(session_id),
+            on_refused=lambda exc: logins.was_refused(session, exc))
     if session.get("type") == "rdp":
         # The site's shared drive, in this person's folder (#76).
         from services import drive

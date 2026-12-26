@@ -78,8 +78,8 @@ class LoginService:
         return {"ok": True}
 
     def _close_channels(self, session_id: int) -> None:
-        """File channels opened with the old login; the next use dials again."""
+        """File channels with the old login: the next use dials again."""
         from services.pool import sftp_pool, transfer_pool
 
         for pool in (sftp_pool, transfer_pool):
-            pool.close_for(self._user_id, int(session_id))
+            pool.retire(self._user_id, int(session_id))

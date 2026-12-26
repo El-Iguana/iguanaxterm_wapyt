@@ -115,6 +115,28 @@ def resolve_files(session_id: int, user_id: int) -> tuple[Optional[dict], str]:
     return profile, ""
 
 
+def no_longer(profile: dict, user_id: int, files: bool = False) -> str:
+    """
+    Why a connection made with ``profile`` can't stay, or "".
+
+    Connecting takes seconds, and closing what someone lost only finds
+    connections that are registered by then. So: register first, then ask this.
+    """
+    from services.live import REVOKED
+
+    if "id" not in profile:
+        return ""
+    with get_db() as conn:
+        access = site_access(conn, profile["id"], user_id)
+        if access is None or (files and not access["files"]):
+            return REVOKED
+        if access["via"] == OWNER or profile.get("login_stamp"):
+            return ""
+        site = conn.execute("SELECT * FROM sessions WHERE id = ?", (profile["id"],)).fetchone()
+    # An RDP site's files are a folder here: no login is involved.
+    return LOGIN_NEEDED if logins.asks(site) and not (files and site["type"] == "rdp") else ""
+
+
 def reachable_site_ids(conn: sqlite3.Connection, user_id: int) -> set:
     """Every site ``user_id`` may open: owned, or assigned through a list."""
     rows = conn.execute(

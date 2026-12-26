@@ -204,7 +204,7 @@ Test: `uv run --with playwright python tests/smoke/notice_smoke.py`.
 
 `scripts/update.sh` on the host does it; the app only announces, and never gets
 the engine's socket (a test checks the compose files). The badge's About page
-gives Admins of a container (`GANXTERM_INSTALL=container`) the command.
+gives Admins of a compose install (`GANXTERM_INSTALL=compose`) the command.
 
 - **`release.json` + `.sig` on every release** say what may be installed:
   `services/release_manifest.py` holds the Ed25519 public key and checks both
@@ -213,9 +213,15 @@ gives Admins of a container (`GANXTERM_INSTALL=container`) the command.
 - **The new image takes the name the compose file uses** (`docker tag`), so
   neither the compose files nor `up -d --build` change. A newer guacd goes into
   `.env` as `GANXTERM_GUACD_IMAGE`.
-- **Rolling back restores the data too**: the schema only moves forward.
+- **Rolling back restores the data too**: the schema only moves forward. It also
+  puts back the guacd that was *running*: after a `git pull` the compose file may
+  already name another. Everything compose needs is pulled before the app stops.
+- **The trusted keys come from the running image**, so a new or withdrawn key
+  reaches hosts that never `git pull`.
+- A version that failed is remembered (`backups/updates/NAME.failed`); a timer
+  doesn't try it again every night.
 - A release that needs a newer compose file or script raises `UPDATER` in
-  `release_manifest.py`; older scripts then stop and ask for `git pull`.
+  `release_manifest.py` and the script; older scripts then stop and ask for `git pull`.
 - `release.yml` publishes last, after the Windows and image jobs. It moves
   `latest` only then. Steps and key handling: `tools/release/README.md`.
 

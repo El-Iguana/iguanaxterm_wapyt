@@ -62,17 +62,22 @@ def test_the_command_update_sh_runs(key, capsys):
     private, public = key
     data, signature = signed(private, GOOD)
     encoded = base64.b64encode(data).decode()
-    assert rm.main([encoded, signature, public]) == 0
+    assert rm.main([encoded, signature, "1", public]) == 0
     assert capsys.readouterr().out.splitlines()[:2] == ["version=2.9.0", f"image={IMAGE}"]
-    assert rm.main([encoded, signature]) == 1
+    assert rm.main([encoded, signature, "1"]) == 1
     assert "refused" in capsys.readouterr().err
-    data, signature = signed(private, {**GOOD, "updater": rm.UPDATER + 1})
-    assert rm.main([base64.b64encode(data).decode(), signature, public]) == 1
+    data, signature = signed(private, {**GOOD, "updater": 2})
+    assert rm.main([base64.b64encode(data).decode(), signature, "1", public]) == 1
     assert "git pull" in capsys.readouterr().err
 
 
 def test_newer():
     assert rm.newer("2.10.0", "2.9.9") and not rm.newer("2.9.0", "2.9.0") and not rm.newer("2.8.9", "2.9.0")
+
+
+def test_the_script_can_install_what_is_released():
+    script = (ROOT / "scripts/update.sh").read_text(encoding="utf-8")
+    assert f"\nUPDATER={rm.UPDATER}\n" in script
 
 
 def test_it_stands_alone():
@@ -116,6 +121,7 @@ def test_both_compose_files_use_the_released_image_and_can_still_build():
         assert "image: ghcr.io/el-iguana/iguanaxterm_wapyt:latest" in text
         assert "dockerfile: Containerfile" in text
         assert "name: iguanaxterm-data" in text
+        assert "GANXTERM_INSTALL: compose" in text
 
 
 def test_backups_never_reach_git_or_an_image():
@@ -126,7 +132,7 @@ def test_backups_never_reach_git_or_an_image():
 # ── what About tells an Admin ─────────────────────────────────────────────────
 
 
-def test_only_admins_of_a_container_are_told_how_to_update(world, monkeypatch):
+def test_only_admins_of_a_compose_install_are_told_how_to_update(world, monkeypatch):
     from services import release_check
     from services.about_service import AboutService
 
@@ -134,7 +140,7 @@ def test_only_admins_of_a_container_are_told_how_to_update(world, monkeypatch):
     monkeypatch.setattr(release_check, "latest_release", lambda: {"newer": True, "latest": "9.9.9"})
     monkeypatch.delenv("GANXTERM_INSTALL", raising=False)
     assert "update" not in svc(AboutService, 1, "admin").latest()
-    monkeypatch.setenv("GANXTERM_INSTALL", "container")
+    monkeypatch.setenv("GANXTERM_INSTALL", "compose")
     assert svc(AboutService, 1, "admin").latest()["update"]["command"] == "scripts/update.sh"
     # pam's session claims admin; the database says Power User.
     assert "update" not in svc(AboutService, ids["pam"], "admin").latest()

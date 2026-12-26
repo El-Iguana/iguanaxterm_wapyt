@@ -429,7 +429,8 @@ docker compose up -d --no-build
 ```
 
 *To update by itself*, a systemd timer is in `scripts/systemd`. Every night it
-installs a release that has been out for three days, after a ten-minute notice.
+installs a release that has been out for three days, after a ten-minute notice,
+and never retries one that failed.
 It is off until you enable it. Set the path to your clone in the `.service`
 file, then:
 
@@ -450,6 +451,9 @@ docker compose up -d
 
 Use the same compose files you started with: `-f compose.host-network.yaml`,
 or `-f compose.yaml -f compose.downloads.yaml`, after `compose`.
+
+If `.env` has a `GANXTERM_GUACD_IMAGE` line, which `scripts/update.sh` writes,
+delete it first: the new compose file names the right guacd.
 
 - **Installed from a ZIP:** unzip the new version into a new folder, copy
   your `.env` into it, and run the same command there. The compose project,

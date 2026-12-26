@@ -18,6 +18,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RELEASES=https://github.com/El-Iguana/iguanaxterm_wapyt/releases
 KEEP=3
+# What this script and its compose files can install; a release may ask for more.
+UPDATER=1
 
 usage() {
   sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//' | sed '/^Bash 3.2/d'
@@ -87,24 +89,36 @@ FILES="$(label com.docker.compose.project.config_files)"
 
 # A throwaway container of the running version: its Python has the libraries,
 # so the host needs none. No network, and the data only where it is mounted.
-tool() { "$ENGINE" run --rm -i --network none --security-opt label=disable "$@"; }
+tool() { "$ENGINE" run --rm -i --sig-proxy=false --network none --security-opt label=disable "$@"; }
 
 CURRENT="$(tool --entrypoint python "$OLD_IMAGE" -c \
   'import sys; sys.path.insert(0, "appcode"); from services.about import VERSION; print(VERSION)' </dev/null)" \
   || die "can't tell which version is running"
 
+# Whether $1 is a later version than $2.
+later() {
+  awk -v a="$1" -v b="$2" 'BEGIN { split(a, x, "."); split(b, y, ".")
+    for (i = 1; i <= 3; i++) if (x[i] + 0 != y[i] + 0) exit !(x[i] + 0 > y[i] + 0); exit 1 }'
+}
+
 # ── what is out ──────────────────────────────────────────────────────────────
 WORK="$(mktemp -d)"
 STAGE=before
+LOCK=''
 finish() {
   status=$?
-  trap - EXIT INT TERM
+  trap - EXIT
+  # From here a second Ctrl-C must not get in the way: ignored here, and, with
+  # job control, not even delivered to what putting things back runs.
+  trap '' INT TERM
+  set -m
   case "$STAGE" in
     stopped) say "Nothing was changed; starting IguanaXterm $CURRENT again"
-             "$ENGINE" start "$NAME" >/dev/null || true ;;
-    swapped) roll_back || true; [ "$status" -ne 0 ] || status=1 ;;
+             "$ENGINE" start "$NAME" >/dev/null </dev/null & wait $! || true ;;
+    swapped) roll_back </dev/null & wait $! || true; [ "$status" -ne 0 ] || status=1 ;;
   esac
   rm -rf "$WORK"
+  [ -z "$LOCK" ] || rm -rf "$LOCK"
   exit "$status"
 }
 trap finish EXIT
@@ -118,19 +132,24 @@ for file in release.json release.json.sig; do
     -o "$WORK/$file" "$WHERE/$file" \
     || die "couldn't download $WHERE/$file (offline, or that release has no signed manifest)"
 done
+# The keys to trust come from the running version, itself checked when it was
+# installed, so a new or withdrawn key reaches hosts that never "git pull". This
+# folder's copy is for versions that have none, or when this folder is newer.
+VERIFIER="$ROOT/appcode/services/release_manifest.py"
+HERE="$(sed -n 's/^VERSION = "\(.*\)"/\1/p' "$ROOT/appcode/services/about.py")"
+if ! later "$HERE" "$CURRENT" \
+  && tool --entrypoint cat "$OLD_IMAGE" appcode/services/release_manifest.py \
+    </dev/null >"$WORK/verifier" 2>/dev/null; then
+  VERIFIER="$WORK/verifier"
+fi
 tool --entrypoint python "$OLD_IMAGE" - "$(base64 < "$WORK/release.json" | tr -d '\n')" \
-  "$(cat "$WORK/release.json.sig")" ${KEY:+"$KEY"} \
-  < "$ROOT/appcode/services/release_manifest.py" > "$WORK/release" \
+  "$(cat "$WORK/release.json.sig")" "$UPDATER" ${KEY:+"$KEY"} \
+  < "$VERIFIER" > "$WORK/release" \
   || die "that release can't be trusted; nothing was changed"
 field() { sed -n "s/^$1=//p" "$WORK/release"; }
 LATEST="$(field version)" NEW_IMAGE="$(field image)" NEW_GUACD="$(field guacd)" PUBLISHED="$(field published)"
 [ -z "$VERSION" ] || [ "$VERSION" = "$LATEST" ] || die "asked for $VERSION but the manifest is for $LATEST"
 
-# Whether $1 is a later version than $2.
-later() {
-  awk -v a="$1" -v b="$2" 'BEGIN { split(a, x, "."); split(b, y, ".")
-    for (i = 1; i <= 3; i++) if (x[i] + 0 != y[i] + 0) exit !(x[i] + 0 > y[i] + 0); exit 1 }'
-}
 if ! later "$LATEST" "$CURRENT"; then
   [ -z "$VERSION" ] || [ "$LATEST" = "$CURRENT" ] \
     || die "$LATEST is older than the running $CURRENT; the database only moves forward, so restore a backup instead"
@@ -139,6 +158,11 @@ fi
 AGE=$(( ($(date +%s) - PUBLISHED) / 86400 ))
 say "IguanaXterm $LATEST is out ($AGE days old); this is $CURRENT"
 if [ "$AGE" -lt "$MIN_AGE" ]; then say "Leaving it until it is $MIN_AGE days old"; exit 0; fi
+FAILED="$BACKUPS/$NAME.failed"
+if [ "$YES" = yes ] && [ -z "$VERSION" ] && [ "$(cat "$FAILED" 2>/dev/null)" = "$LATEST" ]; then
+  # Or a timer would throw everyone off every night.
+  say "Leaving it: $LATEST failed here before. To try it again: --version $LATEST"; exit 0
+fi
 [ "$CHECK" = no ] || exit 0
 
 # ── can this install be updated here? ────────────────────────────────────────
@@ -158,7 +182,33 @@ compose() (
 # compose file doesn't change, and neither does "up -d --build".
 IMAGE="$(compose config --images "$SERVICE" 2>/dev/null | head -1)"
 [ -n "$IMAGE" ] || die "compose can't read $FILES"
-GUACD="$(compose config --images 2>/dev/null | grep guacamole/guacd || true)"
+case "$IMAGE" in *@*) die "the compose file pins IguanaXterm by digest ($IMAGE); give it a tag instead" ;; esac
+
+# One update at a time: a timer's may be waiting out its notice.
+LOCK="$FOLDER/.update.lock"
+if ! mkdir "$LOCK" 2>/dev/null; then
+  if kill -0 "$(cat "$LOCK/pid" 2>/dev/null || echo 0)" 2>/dev/null; then
+    LOCK=''; die "another update is running"
+  fi
+fi
+echo $$ > "$LOCK/pid"
+
+# guacd: what the compose file itself names (empty: this install has none), and
+# what is running now, for going back.
+GUACD="$(GANXTERM_GUACD_IMAGE='' compose config --images 2>/dev/null | grep guacamole/guacd || true)"
+OLD_GUACD="$("$ENGINE" ps -a --filter "label=com.docker.compose.project=$PROJECT" \
+  --filter label=com.docker.compose.service=guacd --format '{{.Names}}' | head -1)"
+[ -z "$OLD_GUACD" ] || OLD_GUACD="$("$ENGINE" container inspect --format '{{.Config.Image}}' "$OLD_GUACD")"
+ENV_FILE="$FOLDER/.env"
+# Have compose use guacd $1: by its own pin when that is the same, or else
+# through .env.
+use_guacd() {
+  [ -n "$GUACD" ] || return 0
+  [ -f "$ENV_FILE" ] || : > "$ENV_FILE"
+  { grep -v '^GANXTERM_GUACD_IMAGE=' "$ENV_FILE" || true
+    [ "${GUACD##*@}" = "${1##*@}" ] || echo "GANXTERM_GUACD_IMAGE=$1"; } > "$WORK/env"
+  cat "$WORK/env" > "$ENV_FILE"   # into the same file, keeping its owner and mode
+}
 
 if [ "$YES" = no ]; then
   [ -t 0 ] || die "add --yes to update without being asked"
@@ -170,9 +220,13 @@ fi
 say "Downloading $NEW_IMAGE"
 # IX_PULL_OPTIONS: for the test's registry, which has no TLS.
 "$ENGINE" pull -q ${IX_PULL_OPTIONS:-} "$NEW_IMAGE" >/dev/null || die "the download failed; nothing was changed"
-if [ -n "$GUACD" ] && [ "${GUACD##*@}" != "${NEW_GUACD##*@}" ]; then
-  say "Downloading $NEW_GUACD"
-  "$ENGINE" pull -q ${IX_PULL_OPTIONS:-} "$NEW_GUACD" >/dev/null || die "the download failed; nothing was changed"
+# By the name compose will ask for, which need not be the running one.
+if [ -n "$GUACD" ]; then
+  [ "${GUACD##*@}" = "${NEW_GUACD##*@}" ] && WANTED="$GUACD" || WANTED="$NEW_GUACD"
+  if ! "$ENGINE" image inspect "$WANTED" >/dev/null 2>&1; then
+    say "Downloading $WANTED"
+    "$ENGINE" pull -q ${IX_PULL_OPTIONS:-} "$WANTED" >/dev/null || die "the download failed; nothing was changed"
+  fi
 fi
 
 if [ "$NOTICE" -gt 0 ]; then
@@ -181,11 +235,12 @@ if [ "$NOTICE" -gt 0 ]; then
     || die "couldn't post the notice (needs 2.8.0 or later running); nothing was changed"
   sleep $((NOTICE * 60))
 fi
+[ "$(inspect '{{.Image}}')" = "$OLD_IMAGE" ] || die "$NAME was replaced in the meantime; run this again"
 
 # ── back up ──────────────────────────────────────────────────────────────────
 umask 077   # the backup holds the key to every stored password
 mkdir -p "$BACKUPS"
-STAMP="$CURRENT-$(date +%Y%m%d-%H%M%S)"
+STAMP="$NAME-$CURRENT-$(date +%Y%m%d-%H%M%S)"
 BACKUP="$BACKUPS/$STAMP.tar"
 say "Stopping IguanaXterm $CURRENT and backing up to $BACKUP"
 STAGE=stopped
@@ -227,17 +282,34 @@ answers() {
   return 1
 }
 
-ENV_FILE="$FOLDER/.env"
+# Drop all but the last few of our own backups, each with its image.
+prune() {
+  ls -1t "$BACKUPS" | awk -v prefix="$NAME-" 'index($0, prefix) == 1 &&
+      substr($0, length(prefix) + 1) ~ /^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+-[0-9]+\.tar$/ { sub(/\.tar$/, ""); print }' \
+    | tail -n +$((KEEP + 1)) | while read -r old; do
+    rm -f "$BACKUPS/$old.tar"
+    "$ENGINE" rmi "iguanaxterm-backup:$old" >/dev/null 2>&1 </dev/null || true
+  done
+}
+
 roll_back() {
-  STAGE=done
+  echo "$LATEST" > "$FAILED"
   say "Going back to IguanaXterm $CURRENT"
   "$ENGINE" logs --tail 20 "$NAME" 2>&1 | sed 's/^/    /' || true
   "$ENGINE" stop -t 20 "$NAME" >/dev/null 2>&1 || true
-  if tool --user 0 --entrypoint sh -v "$DATA:/data" "$OLD_IMAGE" -c \
-      'rm -f /data/iguanaxterm.db /data/iguanaxterm.db-wal /data/iguanaxterm.db-shm && tar --numeric-owner -C /data -xpf -' \
-      < "$BACKUP" \
+  # Unpacked beside the database first, so it is only removed once its
+  # replacement is there in full.
+  if tool --user 0 --entrypoint sh -v "$DATA:/data" "$OLD_IMAGE" -ec '
+      cd /data; rm -rf .restore; mkdir .restore
+      tar --numeric-owner -C .restore -xpf -
+      test -s .restore/iguanaxterm.db
+      rm -f iguanaxterm.db iguanaxterm.db-wal iguanaxterm.db-shm
+      for file in iguanaxterm.db-wal secret.key session.key iguanaxterm.db; do
+        if [ -e ".restore/$file" ]; then mv -f ".restore/$file" "$file"; fi
+      done
+      rm -rf .restore' < "$BACKUP" \
     && "$ENGINE" tag "$OLD_IMAGE" "$IMAGE" \
-    && { [ ! -f "$WORK/env" ] || cat "$WORK/env" > "$ENV_FILE"; } \
+    && use_guacd "${OLD_GUACD:-$GUACD}" \
     && compose up -d --no-build --pull never >/dev/null 2>&1 \
     && answers "$CURRENT"; then
     say "IguanaXterm $CURRENT is running again, with its data as it was"
@@ -245,25 +317,17 @@ roll_back() {
     printf 'update.sh: GOING BACK FAILED. The data as it was: %s\nThe old image: %s\nINSTALL.md §7 says how to restore them.\n' \
       "$BACKUP" "$OLD_IMAGE" >&2
   fi
+  prune
 }
 
 say "Starting IguanaXterm $LATEST"
 "$ENGINE" tag "$OLD_IMAGE" "iguanaxterm-backup:$STAMP"
 STAGE=swapped
 "$ENGINE" tag "$NEW_IMAGE" "$IMAGE"
-if [ -n "$GUACD" ] && [ "${GUACD##*@}" != "${NEW_GUACD##*@}" ]; then
-  # The compose file pins the guacd it was written with; this overrides it.
-  [ -f "$ENV_FILE" ] || : > "$ENV_FILE"
-  cp "$ENV_FILE" "$WORK/env"
-  { grep -v '^GANXTERM_GUACD_IMAGE=' "$WORK/env" || true; echo "GANXTERM_GUACD_IMAGE=$NEW_GUACD"; } > "$ENV_FILE"
-fi
+use_guacd "$NEW_GUACD"
 compose up -d --no-build --pull never >"$WORK/up" 2>&1 || { cat "$WORK/up" >&2; die "$LATEST didn't start"; }
 answers "$LATEST" || die "$LATEST didn't answer within $TIMEOUT seconds"
 STAGE=done
 say "IguanaXterm $LATEST is running"
-
-# ── keep the last few ────────────────────────────────────────────────────────
-ls -1t "$BACKUPS" | sed -n 's/\.tar$//p' | tail -n +$((KEEP + 1)) | while read -r old; do
-  rm -f "$BACKUPS/$old.tar"
-  "$ENGINE" rmi "iguanaxterm-backup:$old" >/dev/null 2>&1 || true
-done
+rm -f "$FAILED"
+prune

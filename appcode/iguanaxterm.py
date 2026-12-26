@@ -832,14 +832,17 @@ class IguanaXterm(MainWindow):
                 f'<a href="{RELEASES_URL}" target="_blank" rel="noopener">See releases</a>')
 
     def _update_html(self, update: dict | None) -> str:
-        """For Admins of a container install: how to update it, and what that ends."""
+        """For Admins of a compose install: how to update it, and what that ends."""
         if not update:
             return ""
-        return (f'<div class="ix-about-how">On the host, run <code>{html.escape(update["command"])}</code>. '
+        return (f'<div class="ix-about-how">On a Linux or macOS host, run <code>{html.escape(update["command"])}</code>; '
+                "for Windows, see INSTALL.md, section 7. "
                 f"{html.escape(self._restart_closes(update))} "
                 '<button type="button" class="ix-btn" data-ix-nav="notice">Tell everyone first</button></div>')
 
     def _about_dialog(self) -> None:
+        # What a restart would end is asked again below: never show old counts.
+        self._release.pop("update", None)
         esc = html.escape
         links = (
             ("mdi-book-open-variant", "Wiki", "How to use it", WIKI_URL),
@@ -868,8 +871,7 @@ class IguanaXterm(MainWindow):
             ) + "</div></div>"
         )
         modal.show()
-        if not self._release:
-            _spawn(self._check_release(), "release check")
+        _spawn(self._check_release(), "release check")
         _spawn(self._about_rdp(), "rdp status")
 
     def _theme_dialog(self) -> None:

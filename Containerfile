@@ -86,9 +86,7 @@ EXPOSE 8765
 
 # GANXTERM_BIND=0.0.0.0 inside the container is what makes a published port
 # work; publish it on the host as 127.0.0.1:8765 (see compose.yaml).
-# GANXTERM_INSTALL lets About tell Admins how this install is updated.
 ENV GANXTERM_DATA_DIR=/data \
-    GANXTERM_INSTALL=container \
     GANXTERM_BIND=0.0.0.0 \
     PYTHONUNBUFFERED=1 \
     PORT=8765

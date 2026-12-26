@@ -27,7 +27,7 @@ class AboutService:
         from services.release_check import latest_release
 
         result = {"ok": True, **latest_release()}
-        if result.get("newer") and os.environ.get("GANXTERM_INSTALL") == "container":
+        if result.get("newer") and os.environ.get("GANXTERM_INSTALL") == "compose":
             with get_db() as conn:
                 admin = current_role(conn, self._user_id) == ADMIN
             if admin:

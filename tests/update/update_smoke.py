@@ -18,6 +18,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -91,7 +92,7 @@ def main() -> int:
                 compose("down", "-v", "-t", "1", check=False)
             engine("rm", "-f", "-v", f"{NAME}-registry", check=False)
             for image in engine("images", "--format", "{{.Repository}}:{{.Tag}}").splitlines():
-                if (NAME in image or image.split("/")[-1].startswith("iguanaxterm-backup:9.0.")) and image != BASE:
+                if (NAME in image or image.split("/")[-1].startswith(f"iguanaxterm-backup:{NAME}-")) and image != BASE:
                     engine("rmi", "-f", image, check=False)
 
         def make_release(version: str, extra: str = "", key=private, guacd: str = "", days_old: int = 9) -> str:
@@ -134,6 +135,10 @@ def main() -> int:
 
         def users() -> str:
             return engine("exec", NAME, "python", "manage.py", "users", check=False)
+
+        def guacd() -> str:
+            """The running guacd's digest: Podman leaves the tag out of the name."""
+            return engine("inspect", "--format", "{{.Config.Image}}", f"{NAME}-guacd", check=False).split("@")[-1]
 
         def saved() -> list[str]:
             return sorted(p.name for p in backups.glob("*.tar")) if backups.exists() else []
@@ -202,7 +207,15 @@ def main() -> int:
             check("a full disk: the old version runs on, no half backup",
                   code != 0 and "backup failed" in out and running() == "9.0.0" and not saved(), out)
 
-            make_release("9.0.5", BROKEN)
+            # As after "git pull" for a release with another guacd: the compose
+            # file already names it, and nothing has downloaded it.
+            engine("pull", "-q", GUACD)
+            engine("build", "-q", "-t", f"{registry}/guacamole/guacd:x", "-", input=f"FROM {GUACD}\nLABEL ix=test\n")
+            other = f"{registry}/guacamole/guacd@{push(f'{registry}/guacamole/guacd:x')}"
+            engine("rmi", "-f", f"{registry}/guacamole/guacd:x")
+            (project / "compose.yaml").write_text(text.replace(GUACD, other))
+
+            make_release("9.0.5", BROKEN, guacd=other)
             before = users()
             code, out = update("--yes", "--timeout", "8")
             check("a version that never answers is rolled back", code != 0 and "running again" in out
@@ -211,20 +224,27 @@ def main() -> int:
             check("... and saved folders untouched",
                   engine("exec", NAME, "cat", "/data/downloads/file", check=False) == "big")
 
-            # The good one, which also pins another guacd.
-            engine("pull", "-q", GUACD)
-            engine("build", "-q", "-t", f"{registry}/{NAME}-guacd:x", "-", input=f"FROM {GUACD}\nLABEL ix=test\n")
-            # Named as the real one, so the script recognises it in the compose file afterwards.
-            engine("tag", f"{registry}/{NAME}-guacd:x", f"{registry}/guacamole/guacd:x")
-            other = f"{registry}/guacamole/guacd@{push(f'{registry}/guacamole/guacd:x')}"
-            engine("pull", "-q", *pull_options.split(), other)
+            check("... and the guacd that was running", guacd() == GUACD.split("@")[-1], guacd())
+            code, out = update("--yes")
+            check("a version that failed isn't tried again by itself",
+                  code == 0 and "failed here before" in out and running() == "9.0.0", out)
+
+            lock = project / ".update.lock"
+            lock.mkdir()
+            (lock / "pid").write_text(str(os.getpid()))
             make_release("9.0.6", guacd=other)
+            code, out = update("--yes")
+            check("two updates don't run at once", code != 0 and "another update" in out and running() == "9.0.0", out)
+            (lock / "pid").write_text("99999999")   # left by one that was killed: taken over
+
             code, out = update("--yes")
             check("an update goes through", code == 0 and running() == "9.0.6", out)
             check("... keeping accounts", users() == before, users())
-            check("... with the guacd it pins",
-                  engine("inspect", "--format", "{{.Config.Image}}", f"{NAME}-guacd") == other)
-            check("... and the rest of .env", "GANXTERM_ADMIN_PASS=test-password" in (project / ".env").read_text())
+            env = (project / ".env").read_text()
+            check("... with the guacd it pins, from the compose file",
+                  guacd() == other.split("@")[-1] and "GANXTERM_GUACD_IMAGE" not in env, f"{guacd()}\n{env}")
+            check("... leaving the rest of .env, and no lock",
+                  "GANXTERM_ADMIN_PASS=test-password" in env and not lock.exists(), env)
             compose("up", "-d")
             check("a plain compose up afterwards keeps it", running() == "9.0.6")
             tar = backups / saved()[-1]
@@ -233,13 +253,54 @@ def main() -> int:
                   tar.stat().st_mode & 0o077 == 0 and "secret.key" in listing and "downloads" not in listing, listing)
 
             make_release("9.0.7")
-            shutil.copy(tar, backups / "9.0.0-20200101-000000.tar"); os.utime(backups / "9.0.0-20200101-000000.tar", (1, 1))
-            shutil.copy(tar, backups / "9.0.0-20200102-000000.tar"); os.utime(backups / "9.0.0-20200102-000000.tar", (2, 2))
+            mine = [f"{NAME}-9.0.0-2020010{day}-000000.tar" for day in (1, 2, 3)]
+            for age, name in enumerate([*mine, "photos.tar", "other-9.0.0-20200101-000000.tar"], 1):
+                shutil.copy(tar, backups / name)
+                os.utime(backups / name, (age, age))
             code, out = update("--yes")
-            check("only the last three backups are kept",
-                  code == 0 and len(saved()) == 3 and "9.0.0-20200101-000000.tar" not in saved(), f"{saved()}\n{out}")
+            left = [name for name in saved() if name.startswith(NAME)]
+            check("only its own last three backups are kept",
+                  code == 0 and len(left) == 3 and mine[0] not in left and len(saved()) == 5, f"{saved()}\n{out}")
+            check("a guacd the compose file doesn't name goes into .env",
+                  guacd() == GUACD.split("@")[-1] and f"GANXTERM_GUACD_IMAGE={GUACD}" in (project / ".env").read_text(), guacd())
             code, out = update("--yes", "--version", "9.0.4")
             check("an older version is refused", code != 0 and "older" in out and running() == "9.0.7", out)
+
+            make_release("9.0.8")
+            pinned = engine("image", "inspect", "--format", "{{index .RepoDigests 0}}", f"{registry}/{NAME}:9.0.7")
+            (project / "compose.yaml").write_text(text.replace(f"image: localhost/{NAME}:latest", f"image: {pinned}"))
+            code, out = update("--yes")
+            check("an image pinned by digest is refused before anything stops",
+                  code != 0 and "by digest" in out and running() == "9.0.7", out)
+            (project / "compose.yaml").write_text(text)
+
+            # Ctrl-C while the new version isn't answering, and again while the
+            # old one is being put back: both go to the whole process group.
+            make_release("9.0.9", BROKEN)
+            command = ["bash", str(ROOT / "scripts/update.sh"), "--engine", ENGINE, "--name", NAME, "--yes",
+                       "--backups", str(backups), "--releases", releases, "--key", PUBLIC, "--timeout", "60"]
+            log = open(work / "interrupted", "w+")
+            run = subprocess.Popen(command, stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True,
+                                   env={**os.environ, "IX_PULL_OPTIONS": pull_options})
+
+            def said(words: str) -> bool:
+                for _ in range(300):
+                    if words in (work / "interrupted").read_text():
+                        return True
+                    time.sleep(0.1)
+                return False
+
+            started = said("Starting IguanaXterm 9.0.9")
+            time.sleep(3)
+            os.killpg(run.pid, signal.SIGINT)
+            back = said("Going back")
+            for _ in range(4):
+                time.sleep(0.4)
+                os.killpg(run.pid, signal.SIGINT)
+            code = run.wait(120)
+            check("Ctrl-C goes back, and pressing it again doesn't stop that",
+                  started and back and code != 0 and running() == "9.0.7" and users() == before,
+                  (work / "interrupted").read_text())
         finally:
             cleanup()
             server.shutdown()

@@ -25,8 +25,9 @@ PUBLIC_KEYS = (
     "ChzLl+ijAlyXWGQ2se0Xuls1EAK6FBQUACykx4SU/1E=",
 )
 
-# What an updater must understand to install a release. A release that needs a
-# newer compose file or script raises it, and older ones say so and stop.
+# What an updater must be able to do to install this release. Raise it, with
+# UPDATER in scripts/update.sh, when a release needs newer compose files or a
+# newer script: older ones then say so and stop.
 UPDATER = 1
 
 _VERSION = re.compile(r"\d{1,5}\.\d{1,5}\.\d{1,5}")
@@ -89,13 +90,16 @@ def newer(candidate: str, current: str) -> bool:
 
 def main(argv: list[str]) -> int:
     """
-    ``MANIFEST_B64 SIGNATURE [KEY]``: print the verified fields as
-    ``name=value`` lines for a shell, or say why not and exit 1. KEY replaces
-    the built-in ones, for tests.
+    ``MANIFEST_B64 SIGNATURE UPDATER [KEY]``: print the verified fields as
+    ``name=value`` lines for a shell, or say why not and exit 1. UPDATER is what
+    the caller can do. KEY replaces the built-in ones, for tests.
+
+    Newer and older copies of scripts/update.sh both call this: keep the
+    arguments and the output lines as they are.
     """
     try:
-        release = verify(base64.b64decode(argv[0]), argv[1], argv[2:3] or PUBLIC_KEYS)
-        if release["updater"] > UPDATER:
+        release = verify(base64.b64decode(argv[0]), argv[1], argv[3:4] or PUBLIC_KEYS)
+        if release["updater"] > int(argv[2]):
             raise Untrusted("this release needs a newer update script; run git pull first")
     except (Untrusted, ValueError) as exc:
         print(f"refused: {exc}", file=sys.stderr)

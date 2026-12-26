@@ -39,13 +39,15 @@ _IDLE_TIMEOUT_SECONDS = 300
 
 
 class _PooledConnection:
-    __slots__ = ("client", "sftp", "lock", "last_used")
+    __slots__ = ("client", "sftp", "lock", "last_used", "jobs")
 
     def __init__(self, client: paramiko.SSHClient, sftp: paramiko.SFTPClient) -> None:
         self.client = client
         self.sftp = sftp
         self.lock = threading.Lock()
         self.last_used = time.monotonic()
+        # Folder downloads using it: they let go of the lock between files.
+        self.jobs = 0
 
 
 class SFTPPool:
@@ -63,6 +65,9 @@ class SFTPPool:
         # in several panes at once, and the first one closed must not pull the
         # channel out from under the others.
         self._refs: dict[tuple[int, int], int] = {}
+        # Replaced by a newer login, but still finishing a transfer. Taking
+        # access away must find these too.
+        self._retired: list[tuple[tuple[int, int], _PooledConnection]] = []
         self._guard = threading.Lock()
         # One lock per session, held across the connect itself. Without it two
         # concurrent acquires for the same session both miss the cache and both
@@ -135,10 +140,13 @@ class SFTPPool:
             conn = _PooledConnection(client, client.open_sftp())
             with self._guard:
                 self._connections[key] = conn
-            reason = no_longer(session, user_id, files=True)
-            if reason:   # taken away while it was dialling
+            try:
+                reason = no_longer(session, user_id, files=True)
+                if reason:   # taken away, or changed, while it was dialling
+                    raise PermissionError(reason)
+            except BaseException:   # unchecked is as bad as refused
                 self.close_for(user_id, session_id)
-                raise PermissionError(reason)
+                raise
             return conn
 
     def retain(self, user_id: int, session_id: int) -> int:
@@ -205,20 +213,33 @@ class SFTPPool:
         Dial afresh from now on, but let a transfer that is running finish.
         Holds are left alone, as in :meth:`discard`.
         """
+        key = (int(user_id), int(session_id))
         with self._guard:
-            conn = self._connections.pop((int(user_id), int(session_id)), None)
-        if conn is None:
-            return
+            conn = self._connections.pop(key, None)
+            if conn is None:
+                return
+            self._retired.append((key, conn))
+        self._close_when_idle(key, conn)
 
-        def _close() -> None:
-            with conn.lock:
-                try:
-                    conn.client.close()
-                except Exception:
-                    pass
+    def _close_when_idle(self, key: tuple[int, int], conn: "_PooledConnection") -> None:
+        # The first wait is also for a caller that has the connection but not
+        # its lock yet.
+        def _check() -> None:
+            with self._guard:
+                if (key, conn) not in self._retired:
+                    return   # closed meanwhile
+                busy = conn.lock.locked() or conn.jobs
+                if not busy:
+                    self._retired.remove((key, conn))
+            if busy:
+                self._close_when_idle(key, conn)
+                return
+            try:
+                conn.client.close()
+            except Exception:
+                pass
 
-        # The wait is for a caller that has the connection but not its lock yet.
-        timer = threading.Timer(_DISCARD_GRACE_SECONDS, _close)
+        timer = threading.Timer(_DISCARD_GRACE_SECONDS, _check)
         timer.daemon = True
         timer.start()
 
@@ -233,6 +254,8 @@ class SFTPPool:
         with self._guard:
             keys = [key for key in self._connections if key[1] == int(session_id)]
             keys += [key for key in self._refs if key[1] == int(session_id) and key not in keys]
+            keys += [key for key, _conn in self._retired
+                     if key[1] == int(session_id) and key not in keys]
         for user_id, sid in keys:
             self.close_for(user_id, sid)
 
@@ -242,8 +265,11 @@ class SFTPPool:
         with self._guard:
             self._refs.pop(key, None)
             self._dialing.pop(key, None)
-            conn = self._connections.pop(key, None)
-        if conn is not None:
+            closing = [conn for owner, conn in self._retired if owner == key]
+            self._retired = [entry for entry in self._retired if entry[0] != key]
+            if key in self._connections:
+                closing.append(self._connections.pop(key))
+        for conn in closing:
             try:
                 conn.client.close()
             except Exception:
@@ -252,11 +278,12 @@ class SFTPPool:
     def keys(self) -> list:
         """The ``(user_id, session_id)`` pairs with a pooled channel, for live.recheck."""
         with self._guard:
-            return list(self._connections)
+            return [*self._connections, *(key for key, _conn in self._retired)]
 
     def close_all(self) -> None:
         with self._guard:
-            connections = list(self._connections.values())
+            connections = [*self._connections.values(), *(conn for _key, conn in self._retired)]
+            self._retired.clear()
             self._connections.clear()
             self._refs.clear()
         for conn in connections:

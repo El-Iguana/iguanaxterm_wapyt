@@ -148,7 +148,7 @@ def fake_pool(monkeypatch):
 
     class _Conn:
         def __init__(self, sftp):
-            self.sftp, self.lock, self.last_used = sftp, threading.Lock(), 0
+            self.sftp, self.lock, self.last_used, self.jobs = sftp, threading.Lock(), 0, 0
 
     state = {"sftp": _FakeSFTP()}
     monkeypatch.setattr(transfer.transfer_pool, "acquire", lambda *a: _Conn(state["sftp"]))

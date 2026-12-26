@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import time
 
 import paramiko
@@ -333,9 +334,13 @@ def test_saving_a_login_lets_a_transfer_finish(monkeypatch):
     channels.retain(1, 2)
     with conn.lock:
         channels.retire(1, 2)
-        assert not channels.keys() and channels._refs == {(1, 2): 1}
+        assert not channels._connections and channels._refs == {(1, 2): 1}
         time.sleep(0.2)
         assert not closed
+        conn.jobs += 1          # a folder download, between two files
+    time.sleep(0.2)
+    assert not closed and channels.keys() == [(1, 2)]
+    conn.jobs -= 1
     for _ in range(50):
         if closed:
             break
@@ -378,3 +383,59 @@ def test_ftp_says_what_was_refused(monkeypatch):
     with pytest.raises(ftp.FTPUnavailable) as caught:
         ftp.connect(site, on_refused=refused.append)
     assert not isinstance(caught.value, ftp.FTPLoginRefused) and len(refused) == 1
+
+
+def test_a_retired_transfer_still_ends_with_the_access():
+    from services import pool
+
+    for close in (lambda c: c.close(2), lambda c: c.close_for(1, 2), lambda c: c.close_all()):
+        closed = []
+        client = type("C", (), {"close": lambda self: closed.append(1)})()
+        channels = pool.SFTPPool()
+        channels._connections[(1, 2)] = pool._PooledConnection(client, None)
+        channels.retire(1, 2)
+        close(channels)
+        assert closed == [1] and not channels.keys()
+
+
+def test_a_dial_with_an_older_login_or_host_is_dropped(shared):
+    from services.access import SITE_CHANGED, no_longer
+
+    _db, ids = shared
+    mine(ids).save(ids["pam-ssh"], "ula", "one")
+    old, _access = opened(ids, "pam-ssh")
+    mine(ids).save(ids["pam-ssh"], "ula", "two")
+    assert no_longer(old, ids["ula"]) == SITE_CHANGED
+    owners, _access = opened(ids, "pam-ssh", "pam")
+    assert no_longer(owners, ids["pam"]) == ""
+    edit(ids, "pam-ssh", host="elsewhere")
+    assert no_longer(owners, ids["pam"]) == SITE_CHANGED
+
+
+def test_a_check_that_fails_leaves_nothing_behind(monkeypatch):
+    from services import pool
+
+    closed = []
+    client = type("C", (), {"close": lambda self: closed.append(1), "open_sftp": lambda self: self})()
+
+    def _locked(*_args, **_kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(pool, "_dial", lambda *_args: client)
+    monkeypatch.setattr(pool, "no_longer", _locked)
+    channels = pool.SFTPPool()
+    with pytest.raises(sqlite3.OperationalError):
+        channels.acquire(1, 2, {})
+    assert closed == [1] and not channels.keys()
+
+
+def test_a_server_that_hangs_up_twice_refused_it(shared):
+    from services import logins
+
+    _db, ids = shared
+    mine(ids).save(ids["pam-ssh"], "ula", "wrong")
+    profile, _access = opened(ids, "pam-ssh")
+    hung_up = paramiko.AuthenticationException("Authentication failed: transport shut down or saw EOF")
+    assert not logins.was_refused(profile, hung_up)
+    assert logins.was_refused(profile, hung_up)
+    assert opened(ids, "pam-ssh")[1]["needs_login"]

@@ -48,6 +48,8 @@ _REACHABLE = (
 
 _lock = threading.Lock()
 _unremembered: dict[tuple[int, int], dict] = {}
+_hangups: dict[str, float] = {}   # login stamp -> when a server last hung up on it
+_HANGUP_SECONDS = 600
 
 
 def _target(conn: sqlite3.Connection, site) -> str:
@@ -175,8 +177,9 @@ def was_refused(profile: dict, exc: BaseException) -> bool:
     kind = profile.get("type")
     if kind in ("ssh", "sftp"):
         # Paramiko also raises it when the server stalls or hangs up meanwhile.
-        refused = isinstance(exc, paramiko.AuthenticationException) and not any(
-            words in str(exc) for words in ("timeout", "transport shut down", "saw EOF"))
+        refused = isinstance(exc, paramiko.AuthenticationException) and "timeout" not in str(exc)
+        if refused and "transport shut down" in str(exc):
+            refused = _hung_up_before(profile["login_stamp"])
     elif kind == "ftp":
         refused = isinstance(exc, FTPLoginRefused)
     elif kind == "vnc":
@@ -188,6 +191,20 @@ def was_refused(profile: dict, exc: BaseException) -> bool:
     if refused:
         _mark_refused(profile["login_user"], profile["id"], profile["login_stamp"])
     return refused
+
+
+def _hung_up_before(stamp: str) -> bool:
+    """
+    A server that hangs up while signing in: once can be the network, twice
+    with the same login is one that does so on a wrong password.
+    """
+    now = time.monotonic()
+    with _lock:
+        for old in [old for old, when in _hangups.items() if now - when > _HANGUP_SECONDS]:
+            del _hangups[old]
+        again = stamp in _hangups
+        _hangups[stamp] = now
+    return again
 
 
 def _own_gateway(profile: dict) -> bool:

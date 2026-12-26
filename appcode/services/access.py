@@ -115,6 +115,13 @@ def resolve_files(session_id: int, user_id: int) -> tuple[Optional[dict], str]:
     return profile, ""
 
 
+SITE_CHANGED = "This site or its login changed while connecting. Try again."
+
+# What a connection is made with. Not the pins: the first connection sets them.
+_CONNECTS_WITH = ("type", "host", "port", "username", "password", "private_key", "passphrase",
+                  "gateway_password", "via_session_id", "options")
+
+
 def no_longer(profile: dict, user_id: int, files: bool = False) -> str:
     """
     Why a connection made with ``profile`` can't stay, or "".
@@ -126,15 +133,18 @@ def no_longer(profile: dict, user_id: int, files: bool = False) -> str:
 
     if "id" not in profile:
         return ""
-    with get_db() as conn:
-        access = site_access(conn, profile["id"], user_id)
-        if access is None or (files and not access["files"]):
-            return REVOKED
-        if access["via"] == OWNER or profile.get("login_stamp"):
-            return ""
-        site = conn.execute("SELECT * FROM sessions WHERE id = ?", (profile["id"],)).fetchone()
+    resolved = resolve_site(profile["id"], user_id)
+    if resolved is None or (files and not resolved[1]["files"]):
+        return REVOKED
+    now, access = resolved
     # An RDP site's files are a folder here: no login is involved.
-    return LOGIN_NEEDED if logins.asks(site) and not (files and site["type"] == "rdp") else ""
+    if files and now["type"] == "rdp" == profile["type"]:
+        return ""
+    if access["needs_login"]:
+        return LOGIN_NEEDED
+    if any(now[field] != profile.get(field) for field in _CONNECTS_WITH):
+        return SITE_CHANGED
+    return ""
 
 
 def reachable_site_ids(conn: sqlite3.Connection, user_id: int) -> set:

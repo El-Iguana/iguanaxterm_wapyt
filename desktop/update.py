@@ -289,9 +289,15 @@ def tell(text: str) -> None:
             return
 
 
-def flush(*folders: Path) -> None:
+def flush(*folders: Path) -> bool:
     """Their file systems to the disk. A stuck one is left to itself."""
-    subprocess.Popen(["sync", "-f", *map(str, folders)], start_new_session=True).wait(timeout=30)
+    return subprocess.Popen(["sync", "-f", *map(str, folders)], start_new_session=True).wait(timeout=30) == 0
+
+
+def on_record(plan: dict) -> bool:
+    """Whether the record is still this update's, and not a newer one's."""
+    file = updater.pending_file(Path(plan["data"]))
+    return file.is_file() and json.loads(file.read_text(encoding="utf-8")) == {**plan, "pid": 0}
 
 
 def helper(plan: dict) -> int:
@@ -313,11 +319,12 @@ def helper(plan: dict) -> int:
         tell(text)
     if updater.is_over(updated, version(install.prefix), plan):
         shutil.rmtree(install.next, ignore_errors=True)
-        updater.attempt(lambda: flush(install.prefix, Path(plan["data"])))   # then the way back can go
-        updater.pending_file(Path(plan["data"])).unlink(missing_ok=True)
-        for what in LEFT:
-            if what != "next":   # by now it could be another update's
-                shutil.rmtree(beside(install.prefix, what), ignore_errors=True)
+        # Then the way back can go. Otherwise the next start that works clears it.
+        if updater.attempt(lambda: flush(install.prefix, Path(plan["data"])) and on_record(plan)):
+            updater.pending_file(Path(plan["data"])).unlink(missing_ok=True)
+            for what in LEFT:
+                if what != "next":   # by now it could be another update's
+                    shutil.rmtree(beside(install.prefix, what), ignore_errors=True)
     return 0 if updated else 1
 
 

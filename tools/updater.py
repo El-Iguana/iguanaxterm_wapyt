@@ -222,10 +222,13 @@ def claim():
     kernel32.CreateMutexW.restype = wintypes.HANDLE
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     handle = kernel32.CreateMutexW(None, False, "Local\\IguanaXterm-update")
-    taken = ctypes.get_last_error() == 183   # ERROR_ALREADY_EXISTS
-    if taken:
+    error = ctypes.get_last_error()
+    if handle and error == 183:   # ERROR_ALREADY_EXISTS
         kernel32.CloseHandle(handle)
+    if error in (183, 5):   # 5: held by a process with more rights
         raise UpdateError(BUSY)
+    if not handle:
+        raise UpdateError(f"The update couldn't start (Windows error {error}). Nothing was changed.")
     return lambda: kernel32.CloseHandle(handle)
 
 

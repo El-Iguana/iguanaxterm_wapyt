@@ -174,8 +174,10 @@ def _run(job: _Job, profile: dict) -> None:
     """The copy itself, on its own thread."""
     from services.pool import transfer_pool
 
+    conn = None
     try:
         conn = transfer_pool.acquire(job.user_id, job.session_id, profile)
+        conn.jobs += 1
 
         # Walk first, so the progress bar has a real total.
         files: list[tuple[str, str, int]] = []   # remote, relative, size
@@ -257,6 +259,8 @@ def _run(job: _Job, profile: dict) -> None:
         job.state = "failed"
         job.error = str(exc)
     finally:
+        if conn is not None:
+            conn.jobs -= 1
         if job.revoked:
             job.state = "failed"
             job.error = job.revoked

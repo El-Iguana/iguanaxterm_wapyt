@@ -30,17 +30,17 @@ from pytincture.dataclass import backend_for_frontend, bff_policy
 from services.auth import current_user_id
 from services.db import current_role, encrypt, get_db
 from services.roles import ADMIN, POWER, at_least
-from services import drive, guacd, rdp_cert
+from services import drive, guacd, logins, rdp_cert
 from services.paths import (
     RDP_COLOR_DEPTHS, RDP_EFFECTS, RDP_KEYBOARDS, RDP_PERFORMANCE, RDP_PRESETS, RDP_RESIZE,
     RDP_SECURITY,
-    SESSION_TYPES, session_caps,
+    LOGIN_NEEDED, SESSION_TYPES, own_login_fields, session_caps,
 )
 
 # Columns that are safe to hand to the browser.
 _PUBLIC_COLUMNS = (
     "id, user_id, name, folder, type, host, port, username, description, "
-    "via_session_id, options, created_at"
+    "via_session_id, options, own_login, created_at"
 )
 
 _SENTINEL_UNCHANGED = "\x00unchanged\x00"
@@ -182,6 +182,7 @@ class SessionService:
             shared = conn.execute(
                 "SELECT s.id, s.user_id, s.name, s.folder, s.type, s.host, s.port, "
                 "       s.username, s.description, s.created_at, s.options, "
+                "       s.own_login, s.via_session_id, "
                 "       (s.host_key <> '' OR s.gateway_key <> '') AS has_host_key, "
                 "       MIN(l.name COLLATE NOCASE) AS list_name, "
                 "       MAX(l.allow_files) AS allow_files, "
@@ -196,6 +197,10 @@ class SessionService:
                 "ORDER BY list_name COLLATE NOCASE, s.name COLLATE NOCASE",
                 (self._user_id, self._user_id),
             ).fetchall()
+            # Where each person logs in themselves (#43), theirs and not the
+            # owner's username.
+            mine = {row["id"]: logins.state(conn, row, self._user_id)
+                    for row in shared if logins.asks(row)}
         own = [
             {
                 **dict(row),
@@ -203,6 +208,7 @@ class SessionService:
                 "has_private_key": bool(row["has_private_key"]),
                 "has_passphrase": bool(row["has_passphrase"]),
                 "has_host_key": bool(row["has_host_key"]),
+                "own_login": bool(row["own_login"]),
                 "options": _parse_options(row["options"]),
                 "editable": editable,
                 "can_forget": editable,
@@ -220,7 +226,10 @@ class SessionService:
                 "type": row["type"],
                 "host": row["host"],
                 "port": row["port"],
-                "username": row["username"],
+                "username": mine[row["id"]]["username"] if row["id"] in mine
+                else row["username"],
+                "own_login": row["id"] in mine,
+                "login_saved": row["id"] in mine and mine[row["id"]]["saved"],
                 "description": row["description"],
                 "created_at": row["created_at"],
                 "via_session_id": 0,
@@ -258,6 +267,7 @@ class SessionService:
         return {
             **dict(row),
             "options": _parse_options(row["options"]),
+            "own_login": bool(row["own_login"]),
             "has_password": bool(row["has_password"]),
             "has_private_key": bool(row["has_private_key"]),
             "has_passphrase": bool(row["has_passphrase"]),
@@ -302,6 +312,7 @@ class SessionService:
         passphrase: str = _SENTINEL_UNCHANGED,
         options: Any = None,
         gateway_password: str = _SENTINEL_UNCHANGED,
+        own_login: Optional[bool] = None,
     ) -> dict:
         """
         Create or update a profile.
@@ -311,6 +322,9 @@ class SessionService:
         omitted leaves the stored value alone, ``""`` clears it, anything else
         replaces it. A key that is replaced or cleared takes its passphrase
         with it, unless a new one comes in the same call.
+
+        ``own_login`` makes the people it's shared with use their own login
+        (#43); None leaves it as it is.
         """
         if not self._user_id:
             return {"ok": False, "error": "Not authenticated"}
@@ -361,7 +375,7 @@ class SessionService:
                         "via_session_id": "Choose one of your SSH or SFTP sessions"}}
             if session_id:
                 owned = conn.execute(
-                    "SELECT id FROM sessions WHERE id = ? AND user_id = ?",
+                    "SELECT id, own_login FROM sessions WHERE id = ? AND user_id = ?",
                     (int(session_id), self._user_id),
                 ).fetchone()
                 if owned is None:
@@ -376,6 +390,10 @@ class SessionService:
                     name, host, port, username, session_type, folder, description, via,
                     json.dumps(stored_options),
                 ]
+                asks = bool(owned["own_login"] if own_login is None else own_login) and bool(
+                    own_login_fields(session_type))
+                assignments.append("own_login = ?")
+                values.append(int(asks))
                 if password != _SENTINEL_UNCHANGED:
                     assignments.append("password = ?")
                     values.append(encrypt(password))
@@ -414,20 +432,15 @@ class SessionService:
                     values,
                 )
                 new_id = int(session_id)
-                # Cached channels were dialled with the old host, port and
-                # credentials. Without this they keep serving the file browser
-                # and transfers until they sit idle for five minutes.
-                from services.pool import sftp_pool, transfer_pool
-
-                sftp_pool.close(new_id)
-                transfer_pool.close(new_id)
+                logins.prune(conn)
+                started_asking = asks and not owned["own_login"]
             else:
                 cursor = conn.execute(
                     "INSERT INTO sessions "
                     "(user_id, name, host, port, username, type, folder, description, "
                     " via_session_id, options, password, private_key, passphrase, "
-                    " gateway_password) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " gateway_password, own_login) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         self._user_id, name, host, port, username, session_type,
                         folder, description, via, json.dumps(stored_options),
@@ -436,9 +449,25 @@ class SessionService:
                         encrypt("" if passphrase == _SENTINEL_UNCHANGED else passphrase),
                         encrypt("" if gateway_password == _SENTINEL_UNCHANGED
                                 else gateway_password),
+                        int(bool(own_login) and bool(own_login_fields(session_type))),
                     ),
                 )
                 new_id = cursor.lastrowid
+                started_asking = False
+        if session_id:
+            # Cached channels were dialled with the old host, port and
+            # credentials. Without this they keep serving the file browser
+            # and transfers until they sit idle for five minutes. After the
+            # commit, or a dial meanwhile could still read the old row.
+            from services.pool import sftp_pool, transfer_pool
+
+            sftp_pool.close(new_id)
+            transfer_pool.close(new_id)
+        if started_asking:
+            # Whoever is on with the owner's login now needs their own.
+            from services.live import close_shared
+
+            close_shared(new_id, self._user_id, LOGIN_NEEDED)
 
         return {"ok": True, "id": new_id}
 

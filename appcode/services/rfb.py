@@ -42,6 +42,10 @@ class RFBError(Exception):
     """The VNC server refused, or spoke something this relay cannot."""
 
 
+class LoginRefused(RFBError):
+    """The VNC server turned down the password, or wants one."""
+
+
 class Stream(Protocol):
     def recv(self, size: int) -> bytes: ...
     def sendall(self, data: bytes) -> None: ...
@@ -124,7 +128,7 @@ def server_handshake(stream: Stream, password: str = "") -> tuple[int, int]:
 
     if chosen == SECURITY_VNC_AUTH:
         if not password:
-            raise RFBError("The VNC server wants a password; add one to this session")
+            raise LoginRefused("The VNC server wants a password; add one to this session")
         challenge = recv_exact(stream, 16)
         stream.sendall(vnc_auth_response(password, challenge))
     elif chosen != SECURITY_NONE:
@@ -136,7 +140,7 @@ def server_handshake(stream: Stream, password: str = "") -> tuple[int, int]:
         (result,) = struct.unpack(">I", recv_exact(stream, 4))
         if result != 0:
             reason = _read_reason(stream) if minor == 8 else ""
-            raise RFBError(
+            raise LoginRefused(
                 "The VNC server rejected the password" + (f": {reason}" if reason else "")
             )
     return 3, minor

@@ -68,8 +68,11 @@ from services.about import LICENSE as ABOUT_LICENSE, RELEASES_URL, REPO, REPO_UR
 from services.about_service import AboutService
 from services.downloads import DownloadService
 from services.layout_service import LayoutService
+from services.login_service import LoginService
 from services.notice_service import NoticeService
 from services.paths import (
+    LOGIN_NEEDED,
+    LOGIN_REFUSED,
     RDP_COLOR_DEPTHS,
     RDP_EFFECTS,
     RDP_KEYBOARDS,
@@ -81,6 +84,7 @@ from services.paths import (
     LocalNames,
     breadcrumbs,
     numbered_name,
+    own_login_fields,
     format_size,
     parent_path,
     session_caps,
@@ -297,6 +301,7 @@ class IguanaXterm(MainWindow):
         # behind a two-entry tab strip. The workspace host (tabs today, a grid
         # later) only decides where a pane's root element lives.
         self._panes: dict[str, dict] = {}       # pane id -> pane state
+        self._login_dialogs: dict[int, asyncio.Future] = {}   # site id -> open dialog (#43)
         # JS ResizeObserver per pane, disconnected when the pane closes.
         self._crumb_observers: dict = {}
         self._sftp_tabs: dict[str, dict] = {}   # pane id -> {table, session_id, path}
@@ -446,6 +451,11 @@ class IguanaXterm(MainWindow):
                     TreeAction("connect", "Connect", "mdi-connection", scope="leaf"),
                     TreeAction("sftp", "Browse files", "mdi-folder-network", scope="leaf",
                                requires=["files"]),
+                    # Where each person logs in themselves (#43).
+                    TreeAction("login", "My login…", "mdi-account-key", scope="leaf",
+                               requires=["login"]),
+                    TreeAction("forget_login", "Forget my login", "mdi-account-off", scope="leaf",
+                               requires=["login_saved"]),
                     TreeAction(separator=True),
                     # Only on sites this account may change (#36): the server
                     # marks them, and refuses the rest anyway.
@@ -957,8 +967,11 @@ class IguanaXterm(MainWindow):
         if focus:
             focus.focus()
 
-    def _on_terminal_error(self, payload: dict) -> None:
+    def _on_terminal_error(self, payload: dict, pane_id: str) -> None:
         message = payload.get("message", "Error")
+        if message in (LOGIN_NEEDED, LOGIN_REFUSED):
+            _spawn(self._login_again(pane_id, message), "own login")
+            return
         self._toast(message, kind="error")
         if message == _ACCESS_REMOVED:
             # The site was taken away (#41): drop it from the tree too.
@@ -1001,8 +1014,11 @@ class IguanaXterm(MainWindow):
             flags = [
                 flag for flag, key in (
                     ("editable", "editable"), ("forget", "can_forget"), ("files", "files"),
+                    ("login_saved", "login_saved"),
                 ) if session.get(key)
             ]
+            if session.get("shared") and session.get("own_login"):
+                flags.append("login")
             return TreeItem(
                 id=f"sess_{session['id']}",
                 label=session["name"],
@@ -1134,6 +1150,10 @@ class IguanaXterm(MainWindow):
             _spawn(self._confirm_delete(session_id), "session delete")
         elif action == "forget_key":
             _spawn(self._forget_host_key(session_id), "forget host key")
+        elif action == "login":
+            _spawn(self._ask_login(session_id), "own login")
+        elif action == "forget_login":
+            _spawn(self._forget_login(session_id), "forget login")
 
     def _on_toolbar(self, action: str) -> None:
         if action == "logout":
@@ -1189,6 +1209,13 @@ class IguanaXterm(MainWindow):
         ):
             return
 
+        js.window.IxSignIn.leaving = True
+        try:
+            await LoginService().signing_out_async()
+        except Exception:
+            pass   # the login may have expired; those logins expire too
+        finally:
+            js.window.IxSignIn.leaving = False
         application = str(js.window.location.pathname).strip("/").split("/")[0]
         options = js.Object.new()
         options.method = "POST"
@@ -1223,11 +1250,134 @@ class IguanaXterm(MainWindow):
 
     async def _connect_signed_in(self, session_id: int) -> None:
         await self._signed_in()
-        self._open_pane(session_id)
+        if await self._have_login(session_id):
+            self._open_pane(session_id)
+
+    async def _open_files_signed_in(self, session_id: int) -> None:
+        if await self._have_login(session_id):
+            self._open_pane(session_id, focus="files")
 
     async def _reconnect_signed_in(self, pane_id: str) -> None:
         await self._signed_in()
-        self._connect_pane(pane_id)
+        pane = self._panes.get(pane_id)
+        if pane is not None and await self._have_login(pane["session_id"]):
+            self._connect_pane(pane_id)
+
+    # Sites where each person logs in themselves (#43). The page asks before
+    # connecting when it knows, and again when the server says LOGIN_NEEDED or
+    # LOGIN_REFUSED: the site may have changed since the page loaded.
+
+    async def _have_login(self, session_id: int) -> bool:
+        """Ask for this person's login if the site wants one. False: cancelled."""
+        session = self._session(session_id) or {}
+        if not (session.get("shared") and session.get("own_login")):
+            return True
+        state = await LoginService().state_async(session_id)
+        return not state.get("needed") or await self._ask_login(session_id)
+
+    async def _ask_login(self, session_id: int) -> bool:
+        """The login dialog. Two panes on one site share a single dialog."""
+        waiting = self._login_dialogs.get(session_id)
+        if waiting is None:
+            waiting = asyncio.ensure_future(self._login_dialog(session_id))
+            self._login_dialogs[session_id] = waiting
+            waiting.add_done_callback(lambda _done: self._login_dialogs.pop(session_id, None))
+        return await asyncio.shield(waiting)
+
+    async def _login_dialog(self, session_id: int) -> bool:
+        state = await LoginService().state_async(session_id)
+        if not state.get("asks"):
+            # Not any more: the owner turned it off, or took the site away.
+            await self._reload_sessions()
+            return self._session(session_id) is not None
+        wanted = own_login_fields(state["type"])
+        kept = "Leave blank to use the one you gave before." if state["saved"] else None
+        fields = []
+        if "username" in wanted:
+            fields.append(FieldConfig(
+                id="username", label="Username", value=state["username"], autocomplete="off",
+                required=state["type"] != "ftp",
+                help="user, DOMAIN\\user or user@domain." if state["type"] == "rdp" else None))
+        fields.append(FieldConfig(id="password", label="Password", type="password",
+                                  autocomplete="new-password", help=kept))
+        if "private_key" in wanted:
+            fields += [
+                FieldConfig(id="private_key", label="Or a private key (PEM)", type="textarea",
+                            rows=4, placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"),
+                FieldConfig(id="passphrase", label="Key passphrase", type="password",
+                            autocomplete="new-password", help="Only for an encrypted key."),
+            ]
+        fields.append(FieldConfig(
+            id="remember", label="Remember my login", type="checkbox",
+            value=state["remembered"],
+            help="Saved encrypted on the server; nobody else can see or use it. "
+                 "Otherwise it's gone when you sign out."))
+        modal = ModalWindow(ModalConfig(
+            title=f"Your login for {state['name']}", width=480,
+            height=660 if "private_key" in wanted else 400 if "username" in wanted else 330,
+            dispose_on_close=True))
+        where = f"{state['host']}:{state['port']}"
+        intro = (f"{where} refused your login. Check it and try again." if state["refused"]
+                 else f"Used only to sign you in at {where}.")
+        modal.body.innerHTML = (
+            f'<p class="ix-login-intro">{html.escape(intro)}</p><div class="ix-login-form"></div>')
+        form = Form(FormConfig(submit_text="Save", cancel_text="Cancel", fields=fields),
+                    container=modal.body.querySelector(".ix-login-form"))
+        answer = asyncio.get_event_loop().create_future()
+
+        def _closed(_event) -> None:
+            if not answer.done():
+                answer.set_result(False)
+
+        async def _save(values: dict) -> None:
+            form.set_busy(True)
+            try:
+                result = await LoginService().save_async(
+                    session_id,
+                    **{name: values.get(name) or "" for name in wanted},
+                    remember=bool(values.get("remember")),
+                )
+                if result.get("ok"):
+                    if not answer.done():
+                        answer.set_result(True)
+                    modal.close()
+                elif result.get("errors"):
+                    form.set_errors(result["errors"])
+                else:
+                    form.set_error(None, result.get("error", "Could not save your login"))
+            finally:
+                form.set_busy(False)
+
+        modal.on_close(_closed)
+        form.on_cancel(lambda _payload: modal.close())
+        form.on_submit(lambda values: _spawn(_save(values), "own login"))
+        modal.show()
+        form.focus_first()
+        saved = await answer
+        if saved:
+            await self._reload_sessions()
+        return saved
+
+    async def _forget_login(self, session_id: int) -> None:
+        await LoginService().forget_async(session_id)
+        self._toast("Your login was forgotten; you'll be asked next time.", kind="success")
+        await self._reload_sessions()
+
+    async def _login_again(self, pane_id: str, reason: str) -> None:
+        """The server wants (another) login for a pane: ask, then connect it."""
+        pane = self._panes.get(pane_id)
+        if pane is None:
+            return
+        session = self._session(pane["session_id"])
+        if pane["terminal"] is not None:
+            pane["terminal"].destroy()
+            pane["terminal"] = None
+        pane["dialled"] = False
+        if session:
+            self._show_reconnect(pane_id, session, note=reason)
+        self._sync_reconnect_all()
+        if await self._ask_login(pane["session_id"]):
+            self._connect_pane(pane_id)
 
     def _open_pane(
         self,
@@ -1353,7 +1503,7 @@ class IguanaXterm(MainWindow):
             ),
             container=host,
         )
-        terminal.on_error(self._on_terminal_error)
+        terminal.on_error(lambda payload, pane_id=pane_id: self._on_terminal_error(payload, pane_id))
         # Ctrl+C copies a selection now, so say so: otherwise a copy and an
         # interrupt look the same until you paste.
         terminal.on_copy(lambda payload: self._toast(f"Copied {payload.get('chars', 0)} characters.", kind="success"))
@@ -1523,7 +1673,9 @@ class IguanaXterm(MainWindow):
             if session:
                 note = refused or ("" if clean else "The remote desktop disconnected.")
                 self._show_reconnect(pane_id, session, note=note)
-            if refused:
+            if refused in (LOGIN_NEEDED, LOGIN_REFUSED):
+                _spawn(self._login_again(pane_id, refused), "own login")
+            elif refused:
                 self._toast(f"{current['name']}: {refused}", kind="error")
             elif not clean:
                 _spawn(
@@ -2301,6 +2453,8 @@ class IguanaXterm(MainWindow):
                     continue  # closed, or reconnected by hand meanwhile
                 self._reconnect_progress = f"Reconnecting {index}/{len(queue)}…"
                 self._sync_reconnect_all()
+                if not await self._have_login(pane["session_id"]):
+                    continue  # it keeps its own Reconnect
                 self._connect_pane(pane_id)
                 settled = pane.get("settled")
                 if settled is not None:
@@ -2349,7 +2503,7 @@ class IguanaXterm(MainWindow):
             self._pane_select(existing, "files")
             return
 
-        self._open_pane(session_id, focus="files")
+        _spawn(self._open_files_signed_in(session_id), "open files")
 
     def _build_sftp_panel(self, cell, tab_id: str) -> dict:
         """
@@ -2424,6 +2578,11 @@ class IguanaXterm(MainWindow):
             result = await SFTPService().list_dir_async(entry["session_id"], path)
         finally:
             entry["table"].set_busy(False)
+
+        if result.get("error") in (LOGIN_NEEDED, LOGIN_REFUSED):
+            if await self._ask_login(entry["session_id"]):
+                await self._sftp_navigate(tab_id, path)
+                return
 
         if result.get("ok") is False:
             entry["table"].set_rows([])
@@ -2648,7 +2807,11 @@ class IguanaXterm(MainWindow):
 
         jobs = [(row["id"], row["name"], None, row["name"]) for row in files]
         for folder in folders:
-            jobs.extend(await self._expand_folder(entry["session_id"], folder))
+            found = await self._expand_folder(entry["session_id"], folder)
+            if found is None:   # it said why
+                filetransfer.release(chosen.id)
+                return
+            jobs.extend(found)
 
         if not jobs:
             self._toast("Nothing to download.", kind="warning")
@@ -2867,12 +3030,15 @@ class IguanaXterm(MainWindow):
         modal.show()
         await _show("/")
 
-    async def _expand_folder(self, session_id: int, folder: dict) -> list:
+    async def _expand_folder(self, session_id: int, folder: dict) -> list | None:
         """
         Walk a remote folder, streaming entries as they are found.
 
         SFTPService.walk is a @bff_stream, so the count moves while the remote
         walk is still running instead of hanging on a silent traversal.
+
+        None if it stopped before the end: part of a folder would look like
+        all of it.
         """
         parent = folder["id"].rstrip("/")
         base = folder["name"]
@@ -2882,12 +3048,12 @@ class IguanaXterm(MainWindow):
                 self._toast(item["error"].get("message", "Walk failed"), kind="error")
                 continue
             if item.get("done"):
-                break
+                return jobs
             remote = item["path"]
             relative = remote[len(parent) + 1:] if remote.startswith(parent + "/") else remote.rsplit("/", 1)[-1]
             jobs.append((remote, relative.rsplit("/", 1)[-1], None, f"{base}/{relative}"))
             self._toast(f"Scanning {base}… {len(jobs)} file(s)")
-        return jobs
+        return None
 
     async def _run_download_queue(
         self, tab_id: str, jobs: list, folder_id: str = "", renamed: int = 0,
@@ -3106,6 +3272,9 @@ class IguanaXterm(MainWindow):
     def _queue_finish(
         self, tab_id: str, transfer_id: str, state: str, detail: str = ""
     ) -> None:
+        if state == "failed" and tab_id in self._sftp_tabs and any(
+                said in detail for said in (LOGIN_NEEDED, LOGIN_REFUSED)):
+            _spawn(self._ask_login(self._sftp_tabs[tab_id]["session_id"]), "own login")
         row = js.document.getElementById(f"{tab_id}-{transfer_id}")
         if row:
             row.dataset.state = state
@@ -3257,10 +3426,10 @@ class IguanaXterm(MainWindow):
             ModalConfig(
                 title="Edit session" if session_id else "New session",
                 width=560,
-                # What the ten fields plus the action row actually measure.
+                # What the fields plus the action row actually measure.
                 # At 640 the Save button sat below the fold; short screens
                 # still clamp to max-height and scroll.
-                height=820,
+                height=890,
             )
         )
 
@@ -3334,6 +3503,10 @@ class IguanaXterm(MainWindow):
                                     and not s.get("shared")
                                     and s["id"] != session_id
                                 ]),
+                    FieldConfig(id="own_login", label="Each person logs in themselves",
+                                type="checkbox", value=bool(existing.get("own_login")), span=2,
+                                help="People you share this site with are asked for their own "
+                                     "login. The one above is only used for you."),
                     # RDP settings (#56), stored in the site's options.
                     FieldConfig(id="domain", label="Domain",
                                 value=rdp.get("domain", ""), placeholder="Optional",
@@ -3448,6 +3621,10 @@ class IguanaXterm(MainWindow):
             form.set_field_disabled("username", session_type in ("telnet", "vnc"))
             form.set_field_disabled("private_key", session_type in ("telnet", "ftp", "vnc", "rdp"))
             form.set_field_disabled("passphrase", session_type in ("telnet", "ftp", "vnc", "rdp"))
+            if own_login_fields(session_type):
+                form.show_field("own_login")
+            else:
+                form.hide_field("own_login")
             form.set_field_disabled("via_session_id", not session_caps(session_type)["desktop"])
             for field in _RDP_FIELDS:
                 if session_type == "rdp":
@@ -3508,6 +3685,7 @@ class IguanaXterm(MainWindow):
                     "folder": values.get("folder") or "",
                     "description": values.get("description") or "",
                     "via_session_id": int(values.get("via_session_id") or 0),
+                    "own_login": bool(values.get("own_login")),
                 }
                 if payload["session_type"] == "rdp":
                     payload["options"] = {

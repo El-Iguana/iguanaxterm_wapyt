@@ -185,6 +185,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     -- like the site's, and its certificate pin (rdp-sha256:), as host_key.
     gateway_password TEXT NOT NULL DEFAULT '',
     gateway_key TEXT    NOT NULL DEFAULT '',
+    -- 1: people the site is shared with use their own login (#43).
+    own_login   INTEGER NOT NULL DEFAULT 0,
     created_at  TEXT    NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -216,6 +218,21 @@ CREATE TABLE IF NOT EXISTS site_list_members (
     PRIMARY KEY (list_id, user_id)
 );
 CREATE INDEX IF NOT EXISTS idx_site_list_members_user ON site_list_members(user_id);
+
+-- A person's own, remembered login for a site shared with them (#43), its
+-- secrets encrypted like the site's. services/logins.py has the rules.
+CREATE TABLE IF NOT EXISTS site_logins (
+    user_id     INTEGER NOT NULL REFERENCES users(id)    ON DELETE CASCADE,
+    session_id  INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    username    TEXT    NOT NULL DEFAULT '',
+    password    TEXT    NOT NULL DEFAULT '',
+    private_key TEXT    NOT NULL DEFAULT '',
+    passphrase  TEXT    NOT NULL DEFAULT '',
+    target      TEXT    NOT NULL,              -- the machine it was given for
+    stamp       TEXT    NOT NULL,              -- changes with every save
+    refused     INTEGER NOT NULL DEFAULT 0,    -- 1: ask before using it again
+    PRIMARY KEY (user_id, session_id)
+);
 
 -- One workspace layout per user: which connections were open, where they sat
 -- in the grid, and which mode was in use. Opaque JSON rather than columns,
@@ -265,6 +282,8 @@ def init_db() -> None:
             # An RDP site's gateway password (encrypted) and certificate pin (#75).
             ("gateway_password", "TEXT NOT NULL DEFAULT ''"),
             ("gateway_key", "TEXT NOT NULL DEFAULT ''"),
+            # Each person logs in themselves (2.8.0, #43).
+            ("own_login", "INTEGER NOT NULL DEFAULT 0"),
         ):
             if column not in existing:
                 conn.execute(f"ALTER TABLE sessions ADD COLUMN {column} {definition}")

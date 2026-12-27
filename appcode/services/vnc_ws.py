@@ -30,9 +30,9 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from services import rfb
 from services import ssh as ssh_helpers
 from services.auth import current_user_id
-from services import live
-from services.access import host_key_message, pin_host_key, resolve_site
-from services.paths import session_caps
+from services import live, logins
+from services.access import host_key_message, no_longer, pin_host_key, resolve_site
+from services.paths import LOGIN_NEEDED, LOGIN_REFUSED, session_caps
 from services.terminal_ws import CLOSE_FORBIDDEN, CLOSE_NOT_FOUND, CLOSE_UNAUTHENTICATED, _same_origin
 
 logger = logging.getLogger("iguanaxterm.vnc")
@@ -139,6 +139,8 @@ async def desktop(websocket: WebSocket, session_id: int) -> None:
     target: Optional[_Target] = None
 
     def _login() -> _Target:
+        if access["needs_login"]:
+            raise rfb.RFBError(LOGIN_NEEDED)
         opened = open_target(profile)
         try:
             rfb.server_handshake(opened.stream, profile.get("password") or "")
@@ -160,7 +162,8 @@ async def desktop(websocket: WebSocket, session_id: int) -> None:
             await websocket.close()
             return
         except (rfb.RFBError, ssh_helpers.SSHUnavailable) as exc:
-            await websocket.send_bytes(rfb.refuse(str(exc)))
+            refused = logins.was_refused(profile, exc)
+            await websocket.send_bytes(rfb.refuse(LOGIN_REFUSED if refused else str(exc)))
             await websocket.close()
             return
         except Exception as exc:
@@ -208,6 +211,10 @@ async def desktop(websocket: WebSocket, session_id: int) -> None:
     )
 
     try:
+        reason = no_longer(profile, user_id)
+        if reason:   # taken away while it was connecting
+            await _revoke(reason)
+            return
         if inbox.buffer:   # anything noVNC sent right behind its security choice
             await loop.run_in_executor(None, target.stream.sendall, inbox.buffer)
         while True:

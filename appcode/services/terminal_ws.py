@@ -27,9 +27,9 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from services import ssh as ssh_helpers
 from services import telnet as telnet_proto
 from services.auth import current_user_id
-from services import live
-from services.access import host_key_message, pin_host_key, resolve_site
-from services.paths import session_caps
+from services import live, logins
+from services.access import host_key_message, no_longer, pin_host_key, resolve_site
+from services.paths import LOGIN_NEEDED, LOGIN_REFUSED, session_caps
 
 logger = logging.getLogger("iguanaxterm.terminal")
 
@@ -103,12 +103,21 @@ async def terminal(websocket: WebSocket, session_id: int) -> None:
         await websocket.close()
         return
 
+    if access["needs_login"]:
+        await _send(websocket, "error", LOGIN_NEEDED)
+        await websocket.close(code=CLOSE_FORBIDDEN)
+        return
+
     loop = asyncio.get_running_loop()
     token = live.register(
         user_id, int(session_id), "terminal",
         lambda reason: asyncio.run_coroutine_threadsafe(_revoke(websocket, reason), loop),
     )
     try:
+        reason = no_longer(profile, user_id)
+        if reason:
+            await _revoke(websocket, reason)
+            return
         if profile.get("type") == "telnet":
             await _relay_telnet(websocket, profile)
         else:
@@ -124,7 +133,9 @@ async def _relay_ssh(ws: WebSocket, profile: dict, access: dict) -> None:
     loop = asyncio.get_running_loop()
 
     def _open() -> tuple[paramiko.SSHClient, paramiko.Channel]:
+        logins.trying(profile)
         client = ssh_helpers.connect(profile, on_learn_host_key=pin_host_key(profile["id"]))
+        logins.worked(profile)
         channel = client.invoke_shell(term="xterm-256color", width=80, height=24)
         # Blocking reads: this channel is consumed by a dedicated thread. The
         # dhxpyt rewrite set settimeout(0) here, which makes recv() raise
@@ -140,6 +151,10 @@ async def _relay_ssh(ws: WebSocket, profile: dict, access: dict) -> None:
         await ws.close(code=CLOSE_FORBIDDEN)
         return
     except Exception as exc:
+        if logins.was_refused(profile, exc):
+            await _send(ws, "error", LOGIN_REFUSED)
+            await ws.close(code=CLOSE_FORBIDDEN)
+            return
         await _send(ws, "error", f"Connection failed: {exc}")
         await ws.close()
         return

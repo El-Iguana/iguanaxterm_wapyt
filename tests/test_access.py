@@ -84,7 +84,7 @@ def test_the_owner_gets_full_access(world):
 
     _db, ids = world
     profile, access = resolve_site(ids["pam-ssh"], ids["pam"])
-    assert access == {"via": "owner", "files": True, "owner_id": ids["pam"]}
+    assert access == {"via": "owner", "files": True, "owner_id": ids["pam"], "needs_login": False}
     assert profile["password"] == "s3cret-pw"
 
 

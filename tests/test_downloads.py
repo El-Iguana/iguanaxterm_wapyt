@@ -69,6 +69,7 @@ def ftp_profile(tmp_path, monkeypatch):
     profile = {"id": 9, "type": "ftp", "host": "127.0.0.1", "port": server.address[1],
                "username": "u", "password": "p", "host_key": ""}
     monkeypatch.setattr(download_jobs, "resolve_files", lambda sid, uid: (profile, ""))
+    monkeypatch.setattr("services.pool.no_longer", lambda *_args, **_kwargs: "")   # no database here
     yield remote
     from services.pool import transfer_pool
 
@@ -147,7 +148,7 @@ def fake_pool(monkeypatch):
 
     class _Conn:
         def __init__(self, sftp):
-            self.sftp, self.lock, self.last_used = sftp, threading.Lock(), 0
+            self.sftp, self.lock, self.last_used, self.jobs = sftp, threading.Lock(), 0, 0
 
     state = {"sftp": _FakeSFTP()}
     monkeypatch.setattr(transfer.transfer_pool, "acquire", lambda *a: _Conn(state["sftp"]))

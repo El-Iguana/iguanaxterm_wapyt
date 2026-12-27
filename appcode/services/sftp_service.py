@@ -18,8 +18,8 @@ from pytincture.dataclass import backend_for_frontend, bff_policy, bff_stream
 from services import ftp as ftp_helpers
 from services import ssh as ssh_helpers
 from services.auth import current_user_id
-from services.access import SHARED_HOST_KEY_CHANGED, resolve_files
-from services.paths import file_icon, format_mode, format_mtime, format_size, is_safe_name
+from services.access import SHARED_HOST_KEY_CHANGED, SITE_CHANGED, no_longer, resolve_files
+from services.paths import LOGIN_NEEDED, file_icon, format_mode, format_mtime, format_size, is_safe_name
 
 # The pools live in a plain module: this one is re-executed on every BFF call,
 # so anything defined here would be rebuilt per request. See pool.py.
@@ -30,6 +30,14 @@ from services.pool import (  # noqa: F401  (re-exported for callers and tests)
     sftp_pool,
     walk_executor as _pool,
 )
+
+# What makes a folder the same folder from one end of a scan to the other.
+_SCANNED = ("type", "host", "port", "username", "via_session_id", "options")
+
+
+class _ScanOver(Exception):
+    """The site or the login a folder scan began with is gone."""
+
 
 def describe_entry(attr: paramiko.SFTPAttributes, parent: str) -> dict:
     """
@@ -169,6 +177,29 @@ class SFTPService:
 
         return self._guarded(session_id, _work)
 
+    def _scan_folder(self, session_id: int, path: str, started: dict) -> list:
+        """
+        One folder of a ``walk``, with the site and this person's login as they
+        are now: a new password is fine. Another machine or account is not; it
+        would make one folder out of two.
+        """
+        for _attempt in range(3):
+            session, reason = resolve_files(session_id, self._user_id)
+            if session is None:
+                raise _ScanOver(reason)
+            if any(session[field] != started[field] for field in _SCANNED):
+                raise _ScanOver(SITE_CHANGED)
+            try:
+                conn = sftp_pool.acquire(self._user_id, session_id, session)
+                with conn.lock:
+                    conn.last_used = time.monotonic()
+                    return conn.sftp.listdir_attr(path)
+            except Exception:
+                if not no_longer(session, self._user_id, files=True):
+                    raise
+                # It changed meanwhile: look again.
+        raise _ScanOver(SITE_CHANGED)
+
     @bff_stream()
     async def walk(self, session_id: int, path: str):
         """
@@ -178,9 +209,10 @@ class SFTPService:
         large directory looked frozen until it finished. Streaming lets the
         progress count move while the walk is still running.
         """
-        session = self._session(session_id)
-        if session is None:
-            yield {"error": {"message": "Session not found"}}
+        started, reason = (resolve_files(int(session_id), self._user_id)
+                           if self._user_id else (None, "Session not found"))
+        if started is None:
+            yield {"error": {"message": reason}}
             return
 
         loop = asyncio.get_event_loop()
@@ -190,15 +222,12 @@ class SFTPService:
 
         while queue:
             current = queue.pop(0)
-
-            def _listing(target: str = current) -> list:
-                conn = sftp_pool.acquire(self._user_id, int(session_id), session)
-                with conn.lock:
-                    conn.last_used = time.monotonic()
-                    return conn.sftp.listdir_attr(target)
-
             try:
-                attrs = await loop.run_in_executor(_pool, _listing)
+                attrs = await loop.run_in_executor(
+                    _pool, self._scan_folder, int(session_id), current, started)
+            except _ScanOver as exc:   # no "done": what was found isn't the folder
+                yield {"error": {"message": str(exc)}}
+                return
             except Exception as exc:
                 yield {"error": {"message": f"{current}: {exc}"}}
                 continue
@@ -226,7 +255,10 @@ class SFTPService:
         Called when a pane first opens its Files tab, and balanced by
         ``disconnect`` when that pane closes.
         """
-        if self._session(session_id) is None:
+        # Someone who still has to log in (#43) may open the tab: the first
+        # listing says so, and the page asks.
+        profile, reason = resolve_files(int(session_id), self._user_id) if self._user_id else (None, "")
+        if profile is None and reason != LOGIN_NEEDED:
             return {"ok": False, "error": "Session not found"}
         holds = sftp_pool.retain(self._user_id, int(session_id))
         return {"ok": True, "holds": holds}

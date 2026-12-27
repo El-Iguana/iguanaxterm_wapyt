@@ -134,6 +134,7 @@ async def download(request: Request, session_id: int, path: str) -> StreamingRes
         conn = transfer_pool.acquire(user_id, int(session_id), profile)
         with conn.lock:
             attrs = conn.sftp.stat(path)
+            conn.last_used = time.monotonic()
         return conn, int(attrs.st_size or 0), attrs.st_mtime
 
     try:
@@ -172,6 +173,7 @@ async def download(request: Request, session_id: int, path: str) -> StreamingRes
 
     def _open():
         with conn.lock:
+            conn.last_used = time.monotonic()
             handle = open_at(conn.sftp, path, first)
             if hasattr(handle, "prefetch") and length:
                 handle.prefetch(size)
@@ -342,6 +344,9 @@ async def upload(request: Request, session_id: int) -> dict:
     except (ssh_helpers.SSHUnavailable, ftp_helpers.FTPUnavailable) as exc:
         logger.warning("upload failed: session %s unreachable: %s", session_id, exc)
         raise HTTPException(status_code=503, detail=str(exc))
+    except PermissionError as exc:   # their own login was refused (#43), or taken away
+        logger.warning("upload refused: session %s: %s", session_id, exc)
+        raise HTTPException(status_code=403, detail=str(exc))
     except ssh_helpers.HostKeyChanged as exc:
         logger.warning("upload refused: session %s host key changed: %s", session_id, exc)
         raise HTTPException(status_code=409, detail=str(exc))

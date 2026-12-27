@@ -72,6 +72,17 @@ with an empty `GANXTERM_DATA_DIR`):
 python3 tests/smoke/site_lists_smoke.py
 ```
 
+## Own login smoke
+
+`own_login_smoke.py` covers sites where each person logs in themselves (#43):
+SSH, Files, FTP and VNC as a User whose shared sites have a wrong password of
+the owner's, so only their own can work. It starts its own app and FTP target;
+the VNC target (see below) is also its SSH server:
+
+```bash
+uv run --with pyftpdlib --with pyopenssl --with playwright python tests/smoke/own_login_smoke.py
+```
+
 ## RDP smoke
 
 `rdp_smoke.py` covers RDP desktops (#57-#62) against `Containerfile.rdptarget`:

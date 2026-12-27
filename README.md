@@ -193,6 +193,9 @@ from `x11vnc -storepasswd`, and **Connect** set to that machine's SSH session.
 - **Site lists** — share saved sites with people: they connect with the
   stored login without ever seeing it. The file browser is per list, off by
   default, and taking access away closes whatever they have open at once
+- **Own logins on shared sites** — tick *Each person logs in themselves* on a
+  site and people use their own username and password or key, remembered or
+  not. Nobody else sees them, the site's owner included
 - **Encrypted at rest** — SSH passwords and private keys under Fernet (AES-128)
 
 ## Stack

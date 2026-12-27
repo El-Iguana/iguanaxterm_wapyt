@@ -142,6 +142,7 @@
 
   const api = window.IxSignIn = {
     user: "",      // set once the app knows who is signed in
+    leaving: false,  // signing out: an expired login is no reason to ask
     ondone: null,  // called with how many requests gave up waiting
   };
 
@@ -149,7 +150,7 @@
     const response = await realFetch(input, init);
     // Before the app knows who this is there is nothing open to lose, so the
     // ordinary trip to the login page is right.
-    if (response.status !== 401 || !api.user || !ours(input)) return response;
+    if (response.status !== 401 || !api.user || api.leaving || !ours(input)) return response;
     const signal = init && init.signal;
     const gaveUp = () => { lost += 1; };
     if (signal) signal.addEventListener("abort", gaveUp, { once: true });

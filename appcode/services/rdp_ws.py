@@ -34,11 +34,15 @@ from urllib.parse import parse_qs
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
-from services import drive, guac, guacd, live, rdp_cert
+from services import drive, guac, guacd, live, logins, rdp_cert
 from services import ssh as ssh_helpers
-from services.access import host_key_message, pin_gateway_key, pin_host_key, resolve_site
+from services.access import (
+    host_key_message, no_longer, pin_gateway_key, pin_host_key, resolve_site,
+)
 from services.auth import current_user_id
-from services.paths import RDP_EFFECTS, RDP_PERFORMANCE, rdp_look, session_caps
+from services.paths import (
+    LOGIN_NEEDED, LOGIN_REFUSED, RDP_EFFECTS, RDP_PERFORMANCE, rdp_look, session_caps,
+)
 from services.terminal_ws import CLOSE_FORBIDDEN, CLOSE_NOT_FOUND, CLOSE_UNAUTHENTICATED, _same_origin
 
 logger = logging.getLogger("iguanaxterm.rdp")
@@ -125,6 +129,9 @@ def guacd_params(profile: dict, hostname: str, port: int) -> dict:
     """The connect parameters, minus the certificate ones."""
     options = rdp_options(profile)
     username, domain = split_login(profile.get("username") or "", options["domain"])
+    if profile.get("login_stamp") and "\\" in profile["username"]:
+        # Their own login (#43): the domain they typed, the site's is a default.
+        domain = profile["username"].partition("\\")[0]
     look = rdp_look(options)
     params = {
         "hostname": hostname,
@@ -481,11 +488,14 @@ def with_gateway_hint(message: str, code: str, gateway: str) -> str:
     return message
 
 
-def _readable(raw: str, elements: list[str], gateway: str = "") -> str:
+def _readable(raw: str, elements: list[str], gateway: str = "",
+              profile: Optional[dict] = None) -> str:
     """guacd's "error" put in words for the page (guac.status_message)."""
     if elements and elements[0] == "error":
         code = elements[2] if len(elements) > 2 else _UPSTREAM_ERROR
         text = elements[1] if len(elements) > 1 else ""
+        if profile and logins.was_refused(profile, guacd.GuacdError(text, code)):
+            return guac.encode("error", LOGIN_REFUSED, code)
         message = with_gateway_hint(guac.status_message(code, text), code, gateway)
         return guac.encode("error", message, code)
     return raw
@@ -523,6 +533,9 @@ async def desktop(websocket: WebSocket, session_id: int) -> None:
 
     offered = websocket.scope.get("subprotocols") or []
     await websocket.accept(subprotocol="guacamole" if "guacamole" in offered else None)
+    if access["needs_login"]:
+        await _refuse(websocket, LOGIN_NEEDED, _FORBIDDEN)
+        return
 
     query = parse_qs(websocket.scope.get("query_string", b"").decode())
     width = _clamp((query.get("w") or [None])[0], 320, 8192, 1024)
@@ -538,6 +551,9 @@ async def desktop(websocket: WebSocket, session_id: int) -> None:
         await _refuse(websocket, host_key_message(exc, access), _FORBIDDEN)
         return
     except guacd.GuacdError as exc:
+        if logins.was_refused(profile, exc):
+            await _refuse(websocket, LOGIN_REFUSED, exc.code)
+            return
         await _refuse(websocket, with_gateway_hint(
             exc.message, exc.code, rdp_options(profile)["gateway_host"]), exc.code)
         return
@@ -570,8 +586,11 @@ async def desktop(websocket: WebSocket, session_id: int) -> None:
             pass
         _close_upstream()
 
+    # Through _readable too: a refused login can come right behind "ready".
+    first = "".join(_readable(raw, elements, gateway, profile)
+                    for raw, elements in guac.Splitter().feed("".join(trailing)))
     try:
-        await websocket.send_text(guac.tunnel_uuid(str(uuid.uuid4())) + "".join(trailing))
+        await websocket.send_text(guac.tunnel_uuid(str(uuid.uuid4())) + first)
     except Exception:
         _close_upstream()
         return
@@ -592,7 +611,7 @@ async def desktop(websocket: WebSocket, session_id: int) -> None:
                 if ready:
                     said_why = said_why or any(
                         elements and elements[0] in _GUACD_ENDINGS for _raw, elements in ready)
-                    text = "".join(_readable(raw, elements, gateway) for raw, elements in ready)
+                    text = "".join(_readable(raw, elements, gateway, profile) for raw, elements in ready)
                     asyncio.run_coroutine_threadsafe(websocket.send_text(text), loop).result()
         except Exception as exc:
             logger.debug("rdp pump ended: %s", exc)
@@ -623,6 +642,10 @@ async def desktop(websocket: WebSocket, session_id: int) -> None:
     inbound = guac.Splitter()
     last_nop = 0.0
     try:
+        reason = no_longer(profile, user_id)
+        if reason:   # taken away while it was connecting
+            await _revoke(reason)
+            return
         while True:
             message = await websocket.receive_text()
             outgoing = []

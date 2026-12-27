@@ -289,7 +289,12 @@ def main() -> int:
             env_file.write_text("".join(line for line in env_file.read_text().splitlines(True) if "GUACD" not in line))
             env_file.chmod(0o400)
             make_release("9.0.9", BROKEN)
-            command = ["bash", str(ROOT / "scripts/update.sh"), "--engine", ENGINE, "--name", NAME, "--yes",
+            # "up" takes a while longer here, so Ctrl-C always comes during it:
+            # its output goes to a file, and "Going back" must not.
+            slow = work / "slow"
+            slow.write_text(f'#!/bin/sh\n{ENGINE} "$@" || exit\ncase " $* " in *" up "*) sleep 4 ;; esac\n')
+            slow.chmod(0o700)
+            command = ["bash", str(ROOT / "scripts/update.sh"), "--engine", str(slow), "--name", NAME, "--yes",
                        "--backups", str(backups), "--releases", releases, "--key", PUBLIC, "--timeout", "60"]
             with open(work / "errors", "w") as errors:
                 run = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors, stdin=subprocess.DEVNULL,

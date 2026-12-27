@@ -76,8 +76,11 @@ if [ -z "$ENGINE" ]; then
   done
   [ -n "$ENGINE" ] || die "no container named $NAME in Docker or Podman (as this user)"
 fi
-# Without the lock (9, below): a container's own processes would keep it held.
-engine() { "$ENGINE" "$@" 9<&-; }
+# Where messages go, for finish (below).
+exec 7>&1 8>&2
+# Without those and the lock (9, below): a container's own processes would keep
+# them open.
+engine() { "$ENGINE" "$@" 7>&- 8>&- 9<&-; }
 inspect() { engine container inspect --format "$1" "$NAME"; }
 label() { inspect "{{with index .Config.Labels \"$1\"}}{{.}}{{end}}"; }
 
@@ -116,6 +119,8 @@ finish() {
   # delivered to what putting things back runs.
   set +e
   trap '' INT TERM HUP PIPE
+  # Ctrl-C during a step whose output goes to a file would send ours there too.
+  exec 1>&7 2>&8
   set -m
   case "$STAGE" in
     stopped) say "Nothing was changed; starting IguanaXterm $CURRENT again"
